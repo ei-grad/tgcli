@@ -9,8 +9,9 @@ designed for two audiences at once:
    codes, a sandboxing switch, streaming primitives (`listen`, `wait-for`),
    and non-interactive auth paths.
 
-Status: pre-release development. This document defines the target contract;
-TODO.md is authoritative for current implementation status.
+Status: v1.0.0 release candidate; no v1.0.0 tag or public package has been
+published. This document defines the frozen target contract; TODO.md is
+authoritative for implementation status and outstanding release evidence.
 
 ## 1. Goals and non-goals
 
@@ -193,7 +194,8 @@ tgcli chat members --cursor <token>
 tgcli chat join <invite-link | @username>
 tgcli chat leave <chat>                           destructive
 tgcli chat mark-read <chat>
-tgcli chat mute|unmute <chat> [--for <duration>]
+tgcli chat mute <chat> [--for <duration>]
+tgcli chat unmute <chat>
 tgcli chat pin|unpin|archive|unarchive <chat>
 tgcli chat set-title <chat> <title>
 tgcli chat set-photo <chat> <PATH>
@@ -271,8 +273,15 @@ arbitrary substrings. The resolver grows each list's materialized prefix with
 end/404. If the request deadline wins first, resolution is `TIMEOUT`, never a
 partial-domain result. It then materializes each chat with `getChat`, excludes
 secret chats, and applies the exact byte-substring predicate. Zero
-matches is `NOT_FOUND`; one resolves; more than one is `AMBIGUOUS`. The latter
-has exact details:
+matches is `NOT_FOUND`; one resolves; more than one is `AMBIGUOUS`.
+
+The documented `loadChats` end means all remote dialogs have been loaded, not
+that a bounded `getChats` prefix contains every cached dialog. After that end,
+each scanner still grows the prefix until `getChats` returns fewer identifiers
+than requested. This applies to title/local scans, `chats` continuation and
+`unread`; no first-100 cutoff is an exhaustion proof.
+
+`AMBIGUOUS` has exact details:
 
 ```json
 {"selector":"dev","scope":"active_dialogs","candidates":[{"id":-1001,"title":"Development","type":"supergroup","is_bot":false,"usernames":["dev"]}],"truncated":false}
@@ -1327,8 +1336,10 @@ precedes a byte charge because a seen marker is never inserted.
 
 Each request asks for `min(100, remaining result slots)`. A per-chat first-page
 marker of zero may return a positive continuation. A continuation accepts only
-zero exhaustion or `0 < next < input`; a positive next must also be below the
-last raw message id in that page. Equality/increase is
+zero exhaustion or `0 < next < input`; a positive next must also be at or below the
+last raw message id in that page. The pinned TDLib uses that last id as an
+exclusive continuation anchor, so equality with the last returned id is valid.
+Equality with the input marker, or an increase beyond either bound, is
 `PAGINATION_INVALID/marker_not_advancing`. A global marker is opaque but must
 be clean, nonempty and different from its input, and an invocation rejects any
 repeated/cyclic offset. The cursor carries the exact query, resolved sender,
@@ -1352,8 +1363,8 @@ The version-1 search cursor is exactly:
 ```
 
 For `scope:"chat"`, `chat_id`, positive `next_offset_message_id`, and nonzero
-`last_raw_message_id` are required, with the strict relation
-`0 < next_offset_message_id < last_raw_message_id`, while `next_offset` and
+`last_raw_message_id` are required, with the relation
+`0 < next_offset_message_id <= last_raw_message_id`, while `next_offset` and
 `last_raw_order` are null. For `scope:"global"`, `chat_id`,
 `next_offset_message_id`, and
 `last_raw_message_id` are null; clean nonempty `next_offset` and
@@ -1421,6 +1432,10 @@ The type-specific sources are closed:
 | basic group | `basicGroupFullInfo.description` | required non-null `basicGroup.member_count` | false | null |
 | supergroup | `supergroupFullInfo.description` | required non-null nonnegative `supergroupFullInfo.member_count` | `supergroup.is_forum` | full-info zero becomes null |
 | channel | `supergroupFullInfo.description` | required non-null nonnegative `supergroupFullInfo.member_count` | false | full-info zero becomes null |
+
+An absent `userFullInfo.bio`, which the pinned TDLib permits for bots, maps
+to an empty description. Chat info does not depend on `chat.last_message`,
+which is absent from its result contract.
 
 List/unread fields come from the already observed resolver `chat`; active
 usernames retain tdlib order and no second `getChat` is sent. Private branches
@@ -2203,6 +2218,19 @@ marker is explicitly inapplicable to them. Every standard-expressible object,
 scalar, finite relation, terminal class, stage-prefix, calendar, basename and
 lexical-path restriction remains an ordinary schema assertion. Field/nested
 `x-tgcli-*` pseudo-assertions are forbidden.
+
+Complete version-1 logout groups may follow complete version-2 groups, and
+version-2 groups may follow complete version-1 groups. Only group boundaries
+permit version changes: an M1 group cannot interleave an open account-write
+group. Production logout, including legacy recovery that appends records,
+holds the shared account audit epoch before its private operation permit.
+An unresolved open v2 group blocks a new logout intent with the existing
+`AUDIT_UNAVAILABLE/path_invalid` shape rather than appending a contradictory
+legacy group. Read-only logout preflight does not invoke general write recovery.
+
+Legacy M1 rotation cannot evict a segment containing v2 records without
+their pin authority. It conservatively returns its existing `rotate_failed`
+reason in that case; fully pin-aware legacy eviction is not implemented.
 
 Before positive v2 recognition, unknown/absent/duplicate/non-integer schema
 version follows the exact `path_invalid`/`parse_error` precedence below. After
@@ -3568,29 +3596,25 @@ mutation.
 This section closes the M5 `listen` / `wait-for` contract only. It does not activate
 M6 or M7 syntax.
 
-#### 4.6.1 Verified current constraints
+#### 4.6.1 Current streaming constraints
 
 - The existing update bus invokes every handler synchronously on TDLib's receive
   thread while holding its bus mutex (`src/core/update_bus.hpp:11-38`). A handler
   cannot block, query TDLib, subscribe, unsubscribe, or write a socket.
-- Connection writes are synchronous and may wait five seconds
-  (`src/daemon/server.cpp:43-55`). Current item delivery ignores the boolean write
-  result (`src/daemon/server.cpp:76-80`).
-- RequestSession gates Result/Error but not Item (`src/daemon/request_session.cpp:695-754`).
-  M5 therefore requires a new item/terminal ordering seam.
-- An absent timeout currently becomes 60 seconds (`src/proto/frame.cpp:601-618`),
-  contrary to the documented unlimited stream default.
-- The client prints every Result and does not flush each item
-  (`src/cli/client.cpp:83-102`). `listen` needs a silent internal terminal and
-  checked per-item flush.
-- Request activity can be promoted to subscription activity, but hub registration and
-  promotion are not one transaction (`src/daemon/request_session.cpp:559-562`).
+- Connection writes are synchronous and have a five-second per-frame stall
+  limit. Failed writes disconnect the consumer; item delivery checks the write
+  result and never retries a possibly partially delivered frame.
+- RequestSession and the delivery worker order items against the claimed
+  terminal. A terminal cause is published before its immutable payload is read.
+- An absent stream timeout is unlimited. `listen` consumes its internal
+  terminal silently, and the client checks and flushes every public item.
+- Subscription admission, activity promotion and hub registration use the
+  request/subscription ownership and terminal ordering described below.
 - TDLib drops old client-generation events before publication and stamps accepted
-  events with a process-local receive sequence (`src/core/td_client.cpp:745-804`).
+  events with a process-local receive sequence.
   That sequence is ordering metadata only, never a public cursor.
-- M2 `MessageSummary`, `ChatIdentity`, `ChatSummary`, resolver, sender, int53, and
-  local-history components are specified but not yet implemented. M5 depends on
-  those shared implementations and must not duplicate them.
+- Streaming uses the implemented M2 summaries, identity/resolver, sender,
+  int53 and local-history components rather than a second message model.
 
 Pinned TDLib source establishes the following exact update surface:
 
@@ -6782,7 +6806,7 @@ duplicated with a new shape:
 | `BOT_UNSUPPORTED` | `{"operation":m6_operation}` |
 | `TDLIB_ERROR` | `{"operation":m6_operation,"tdlib_code":int32}` |
 | `RATE_LIMITED` | `{"operation":m6_operation,"tdlib_code":429,"retry_after":nonnegative_int32}` |
-| `TIMEOUT` | `{"operation":m6_operation,"state":nullable_auth_state}` |
+| `TIMEOUT` | Read operations use `{"operation":m6_operation,"state":nullable_auth_state}`; mutation phases retain the shared strict `phase`, `outcome`, and `idempotency` details from §4.5. |
 | malformed `INTERNAL` | `{"operation":m6_operation,"reason":"malformed_tdlib_response"}` |
 | capacity `INTERNAL` | `{"operation":"contact_list"|"contact_search"|"topic_list","reason":"capacity_exhausted","resource":"users"|"topics"|"bytes"|"item_bytes","limit":nonnegative_integer}` with the operation/resource pair enforced |
 | `PAGINATION_INVALID` | `{"operation":"topic_list","reason":"non_advancing_upstream"}` |
@@ -7019,7 +7043,8 @@ frozen client working directory. No tilde expansion occurs. Each parent is
 walked descriptor-relative with no symlink traversal. An existing final leaf
 of any type, including a symlink, is `OUTPUT_EXISTS`; a symlink or invalid
 parent is `OUTPUT_UNAVAILABLE/invalid_path`. The same-directory temporary name
-is `.<leaf>.tgcli-download.<32-lowercase-random-hex>.tmp`, created
+is `.tgcli-download.<32-lowercase-random-hex>.tmp`, independent of the final
+leaf length so a filesystem-valid final basename remains usable, created
 `O_CREAT|O_EXCL|O_NOFOLLOW` mode 0600.
 
 The TD local source path must be absolute with no empty, dot or dot-dot
@@ -7247,9 +7272,11 @@ Failures print a single error object to **stderr** and set the exit code:
   baseline is self-contained (no `$id`, external references, or `format`) and
   rejects undeclared properties at every object boundary. Commands without a
   result, such as `daemon run`, do not appear in the manifest.
-  The M7 `schema` introspection meta-command is the sole result-manifest exception: its
+  The M7 `schema` introspection meta-command is a result-manifest exception: its
   stdout is a selected schema asset or the fixed multi-kind object in §4.8, not a curated
-  application DTO, and it is intentionally not recursively cataloged. `listen` remains
+  application DTO, and it is intentionally not recursively cataloged. Static
+  `completion` shell-script output is the other explicit exception (§4.10.2).
+  `listen` remains
   absent because it produces items rather than a public result.
 - Human output renders the same data — no information exists in one mode that
   the other lacks.
@@ -8403,7 +8430,8 @@ type-erased public boundary keeps generated types from leaking across layers.
   versions itself.
   tgcli never defines a Telegram message schema or message-cache migration.
   Its own persistent state is deliberately bounded to config.toml, append-only
-  audit, the versioned idempotency store, removal tombstones, rotated logs, and
+  mixed-version `audit.log`, the separate hash-only raw audit-v3 recovery log
+  `raw-audit-v3.jsonl`, the versioned idempotency store, removal tombstones, rotated logs, and
   the private crash-recoverable outbound attachment spool. The spool is
   temporary send staging governed by §4.5.12, not a message cache; TDLib's
   database remains the only Telegram cache.
@@ -8522,6 +8550,10 @@ deny-overrides-grants rule applies): `TGCLI_ACCOUNT`, `TGCLI_API_ID`,
 `TGCLI_API_HASH`, `TGCLI_ALLOW_WRITE` (`1` grant / `0` hard deny),
 `TGCLI_MEDIA_DIR` (default output directory for `download` when `-O` is
 omitted; falls back to the current directory).
+
+A nonempty `TGCLI_ALLOW_WRITE` value other than exactly `0` or `1` is
+`USAGE` (exit 2), with `argument:"TGCLI_ALLOW_WRITE"` and
+`reason:"invalid_environment"`; an unset or empty value supplies no grant.
 
 Each variable is read where it acts. `TGCLI_ACCOUNT`, `TGCLI_ALLOW_WRITE`,
 `TGCLI_MEDIA_DIR` and the working directory are **client-side**: the client
@@ -8870,8 +8902,10 @@ DB open per command), safe concurrent ordinary invocations, up to 32 simultaneou
     A platform rejects the other platform's process-start form.
     `<control-token>` is exactly 32 lowercase hexadecimal characters encoding
     128 random bits;
-  - the daemon holds both a whole-file exclusive `flock` and a whole-file
-    POSIX write lock for its lifetime. A client accepts the record only when
+  - an exclusive `flock` serializes bootstrap record publication. The daemon
+    releases that publication lock after the record is durable and holds a
+    whole-file POSIX write lock for its lifetime. Readers take a shared
+    publication lock before inspecting the record. A client accepts it only when
     the POSIX lock's kernel owner PID, the live process-start value and the
     record agree. The client keeps that exact lock-file inode open while
     observing shutdown. Numeric PIDs from this record are never signalled;
@@ -9319,12 +9353,13 @@ What makes tgcli specifically LLM-agent-friendly:
   tdlib is acceptable for those); TSan runs the unit/contract suite against
   the fake td boundary only — meaningful TSan across tdlib's own threads
   would require a second, TSan-instrumented tdlib build (optional nightly).
-- **CI (GitHub Actions)**: Linux + macOS build/test matrix, clang-format and
-  clang-tidy checks, sanitizer jobs as above, and a tdlib build cache. M7 is
-  planned to add the release job producing a static (musl) Linux binary —
+- **CI (GitHub Actions)**: manually selectable Linux + macOS build/test matrix,
+  clang-format and clang-tidy checks, sanitizer jobs as above, and a tdlib build
+  cache. The release workflow builds a static (musl) Linux binary —
   OpenSSL/zlib linked statically from pinned sources in the musl toolchain
   image — and a macOS universal binary assembled from per-arch builds with
-  `lipo`.
+  `lipo`. Workflow implementation is not evidence of a published release or
+  successful native macOS/test-DC verification; outstanding evidence stays in TODO.md.
 
 ## 14. Roadmap
 
@@ -9364,7 +9399,8 @@ summary:
 
 - ~~License (MIT vs Apache-2.0)~~ — resolved: MIT (see LICENSE). BSL-1.0 is
   permissive and copyleft-free, so linking tdlib is compatible.
-- Whether `chat create` (new groups/channels) belongs in v1 scope.
+- Curated `chat create` (new groups/channels) is outside the frozen v1 command
+  registry; adding it requires a separately reviewed post-v1 contract.
 - Windows support: tdlib supports it, but the process model assumes unix
   sockets and fork/exec; a Windows port needs named pipes and
   CreateProcess — deferred until asked.
