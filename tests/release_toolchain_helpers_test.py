@@ -879,8 +879,6 @@ def swapped_artifact_test(base: pathlib.Path) -> None:
                 "--test-dir",
                 "app",
                 "--output-on-failure",
-                "--exclude-regex",
-                "^command-registry-completion-zsh$",
             ],
             "binary": ".tgcli-build/app/tgcli_unit_tests",
             "passed": True,

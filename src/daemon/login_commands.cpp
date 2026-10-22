@@ -1025,6 +1025,9 @@ void LoginCoordinator::login(const proto::Request& request, RequestSession& sess
                 rejected_credential.erase(occurrence);
             }
             auto result = bootstrap->run(snapshot, attempt);
+            if (result.error && result.error->failure == core::BootstrapFailure::HookFailed) {
+                attempt.persist_prompted_app = false;
+            }
             if (result.error && (result.error->failure == core::BootstrapFailure::InputRequired ||
                                  (result.error->failure == core::BootstrapFailure::HookFailed &&
                                   request.context.tty))) {

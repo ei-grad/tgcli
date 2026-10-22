@@ -30,6 +30,16 @@ constexpr std::int32_t kDialogLoadBatch = 100;
 constexpr std::int32_t kUserMemberPageLimit = 200;
 constexpr std::size_t kMaximumAmbiguousCandidates = 20;
 
+bool same_username(std::string_view left, std::string_view right) {
+    const auto lower = [](unsigned char value) {
+        return value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
+    };
+    return left.size() == right.size() &&
+           std::ranges::equal(left, right, [&](unsigned char first, unsigned char second) {
+               return lower(first) == lower(second);
+           });
+}
+
 enum class SelectorKind { Numeric, Username, Link, Title };
 
 struct ClassifiedSelector {
@@ -511,7 +521,7 @@ class ResolverRun {
             return std::nullopt;
         }
         if (!std::ranges::any_of(identity->usernames, [&](const std::string& candidate) {
-                return candidate == username;
+                return same_username(candidate, username);
             })) {
             internal_error();
             return std::nullopt;
@@ -912,9 +922,30 @@ class ResolverRun {
                              std::nullopt, *chat);
     }
 
+    bool load_next_batch(core::TdChatListKind list, bool& exhausted) {
+        auto loaded = read([&](const auto& current) {
+            return client_.load_chats(current, list, kDialogLoadBatch);
+        });
+        if (!loaded) {
+            return false;
+        }
+        if (const auto* error = loaded->value.get_if<core::TdError>()) {
+            if (error->code != 404) {
+                td_error(*error);
+                return false;
+            }
+            exhausted = true;
+        } else if (loaded->value.get_if<core::TdOk>() == nullptr) {
+            internal_error();
+            return false;
+        }
+        return true;
+    }
+
     std::optional<std::vector<std::int64_t>> load_list(core::TdChatListKind list,
                                                        ResolverScope scope) {
         std::int32_t prefix_limit = kDialogLoadBatch;
+        bool exhausted = scope == ResolverScope::LocalMaterialized;
         for (;;) {
             auto listed = read([&](const auto& current) {
                 return client_.get_chats(current, list, prefix_limit);
@@ -933,25 +964,11 @@ class ResolverRun {
                 internal_error();
                 return std::nullopt;
             }
-            if (scope == ResolverScope::LocalMaterialized) {
+            if (!exhausted && !load_next_batch(list, exhausted)) {
+                return std::nullopt;
+            }
+            if (exhausted && chats->chat_ids.size() < static_cast<std::size_t>(prefix_limit)) {
                 return chats->chat_ids;
-            }
-            auto loaded = read([&](const auto& current) {
-                return client_.load_chats(current, list, kDialogLoadBatch);
-            });
-            if (!loaded) {
-                return std::nullopt;
-            }
-            if (const auto* error = loaded->value.get_if<core::TdError>()) {
-                if (error->code == 404) {
-                    return chats->chat_ids;
-                }
-                td_error(*error);
-                return std::nullopt;
-            }
-            if (loaded->value.get_if<core::TdOk>() == nullptr) {
-                internal_error();
-                return std::nullopt;
             }
             if (prefix_limit > std::numeric_limits<std::int32_t>::max() - kDialogLoadBatch) {
                 internal_error();

@@ -1,0 +1,4 @@
+account: main
+daemon:  running (pid 123), socket /run/tgcli/main.sock
+tdlib:   1.8.65
+auth:    ready

@@ -732,8 +732,6 @@ void execute_prepared_m6( // NOLINT(readability-function-cognitive-complexity): 
             if (!source) {
                 return internal(operation);
             }
-            fingerprint_payload = {{"chat", request_args["chat"]},
-                                   {"file", file_snapshot_json(source->snapshot())}};
         }
         auto fingerprint =
             m6_fingerprint(account_value, principal, operation, std::move(fingerprint_payload));

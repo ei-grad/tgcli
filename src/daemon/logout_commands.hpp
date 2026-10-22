@@ -3,6 +3,7 @@
 #include "common/config.hpp"
 #include "common/paths.hpp"
 #include "core/td_client.hpp"
+#include "daemon/account_audit.hpp"
 #include "daemon/config_runtime.hpp"
 #include "daemon/logout_audit.hpp"
 #include "daemon/request_session.hpp"
@@ -17,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tgcli::daemon {
@@ -58,7 +60,8 @@ class LogoutCoordinator final {
     LogoutCoordinator(core::TdClient& client, ConfigRuntime& config_runtime,
                       paths::Environment environment, std::string account, std::string config_path,
                       std::function<void()> audit_fatal_shutdown = {},
-                      std::shared_ptr<const testing::LogoutHooks> hooks = {});
+                      std::shared_ptr<const testing::LogoutHooks> hooks = {},
+                      std::shared_ptr<AccountAuditCoordinator> audit_coordinator = {});
 
     void logout(const proto::Request& request, RequestSession& session);
     bool preflight(RequestSession& session);
@@ -70,7 +73,9 @@ class LogoutCoordinator final {
     class OperationPermit {
       public:
         OperationPermit() = default;
-        explicit OperationPermit(LogoutCoordinator& owner) : owner_(&owner) {}
+        OperationPermit(LogoutCoordinator& owner,
+                        std::optional<AccountAuditCoordinator::Guard> epoch)
+            : owner_(&owner), epoch_(std::move(epoch)) {}
         ~OperationPermit();
         OperationPermit(const OperationPermit&) = delete;
         OperationPermit& operator=(const OperationPermit&) = delete;
@@ -79,6 +84,7 @@ class LogoutCoordinator final {
 
       private:
         LogoutCoordinator* owner_ = nullptr;
+        std::optional<AccountAuditCoordinator::Guard> epoch_;
     };
 
     static bool request_active(RequestSession& session);
@@ -113,6 +119,7 @@ class LogoutCoordinator final {
     std::function<void()> audit_fatal_shutdown_;
     std::shared_ptr<const testing::LogoutHooks> hooks_;
     LogoutAuditLog audit_;
+    std::shared_ptr<AccountAuditCoordinator> audit_coordinator_;
     std::mutex operation_mutex_;
     cancellation::Condition operation_condition_;
     bool operation_active_ = false;

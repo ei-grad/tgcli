@@ -1487,6 +1487,124 @@ TEST_CASE("account audit partial tails retain the trustworthy open prefix",
     CHECK(inspection.failure.reason == daemon::AccountAuditDurabilityReason::Contradiction);
 }
 
+TEST_CASE("logout preflight validates mixed audit groups before and after logout",
+          "[account-audit][logout][mixed][regression]") {
+    AuditTree tree;
+    tree.write({}, json_lines(complete_v2_records(hex_invocation(300))));
+    daemon::LogoutAuditLog logout(tree.state(), "main", ::getuid());
+    REQUIRE(logout.inspect().status == daemon::LogoutAuditInspectionStatus::Clean);
+    daemon::LogoutAuditFailure failure;
+    const auto records = logout_records(hex_invocation(301), true);
+    for (std::size_t index = 0; index < records.size(); ++index) {
+        REQUIRE(logout.append(records[index], failure, index == 0));
+    }
+    REQUIRE(logout.inspect().status == daemon::LogoutAuditInspectionStatus::Clean);
+    daemon::AccountAuditLog mixed(tree.state(), "main", ::getuid());
+    auto guard = tree.coordinator().lock();
+    CHECK(mixed.inspect(guard).status == daemon::AccountAuditInspectionStatus::Clean);
+}
+
+TEST_CASE("logout preflight rejects duplicate keys and cross-account v2 audit records",
+          "[account-audit][logout][mixed][regression]") {
+    AuditTree tree;
+    SECTION("duplicate v1 key") {
+        auto record = logout_records(hex_invocation(302), false).front().dump();
+        record.insert(1, "\"schema_version\":1,");
+        tree.write({}, record + '\n');
+    }
+    SECTION("duplicate v2 key") {
+        auto record = complete_v2_records(hex_invocation(302)).front().dump();
+        record.insert(1, "\"schema_version\":2,");
+        tree.write({}, record + '\n');
+    }
+    SECTION("different account") {
+        auto records = complete_v2_records(hex_invocation(302));
+        records.front()["account"] = "other";
+        records.front()["plan"]["account"] = "other";
+        tree.write({}, json_lines(records));
+    }
+    daemon::LogoutAuditLog logout(tree.state(), "main", ::getuid());
+    CHECK(logout.inspect().status == daemon::LogoutAuditInspectionStatus::Invalid);
+}
+
+TEST_CASE("logout rotation preserves v2 recovery authority without an idempotency pin snapshot",
+          "[account-audit][logout][rotation][regression]") {
+    AuditTree tree;
+    tree.write(".4", json_lines(complete_v2_records(hex_invocation(303))));
+    tree.write({}, json_lines(logout_records(hex_invocation(304), true)));
+    const auto before = std::filesystem::file_size(tree.audit(".4"));
+    auto hooks = std::make_shared<daemon::testing::LogoutAuditHooks>();
+    hooks->rotation_bytes = 1;
+    daemon::LogoutAuditLog logout(tree.state(), "main", ::getuid(), hooks);
+    daemon::LogoutAuditFailure failure;
+    CHECK_FALSE(logout.append(logout_records(hex_invocation(305), false).front(), failure, true));
+    CHECK(failure.reason == "rotate_failed");
+    CHECK(std::filesystem::file_size(tree.audit(".4")) == before);
+}
+
+TEST_CASE("append permits release cleaned historical spool holds before rotation",
+          "[account-audit][spool-hold][rotation][regression]") {
+    AuditTree tree;
+    REQUIRE(std::filesystem::create_directory(tree.state() + "/spool"));
+    REQUIRE(::chmod((tree.state() + "/spool").c_str(), 0700) == 0);
+    for (unsigned slot = 0; slot <= 4; ++slot) {
+        const std::string suffix = slot == 0 ? std::string{} : "." + std::to_string(slot);
+        tree.write(suffix, json_lines(complete_saved_attach_records(hex_invocation(310 + slot))));
+    }
+    auto hooks = std::make_shared<daemon::testing::AccountAuditHooks>();
+    hooks->rotation_bytes = 1;
+    daemon::AccountAuditLog log(tree.state(), "main", ::getuid(), hooks);
+    auto guard = tree.coordinator().lock();
+    const auto next = make_intent(daemon::AccountAuditOperation::Send, hex_invocation(320));
+    daemon::AccountAuditAppendPermit permit;
+    REQUIRE(log.prepare_append(next, daemon::KnownAccountAuditPins{}, guard, permit).status ==
+            daemon::AccountAuditInspectionStatus::Clean);
+    daemon::AccountAuditFailure failure;
+    REQUIRE(permit.release_absent_spool_holds(guard, failure));
+    CHECK(permit.issue_spool_holds().empty());
+    daemon::AccountAuditAppendReceipt receipt;
+    const bool appended = log.append_intent(next, std::move(permit), guard, receipt, failure);
+    CHECK(appended);
+}
+
+TEST_CASE("cleaned historical spool release preserves deadline and cancellation",
+          "[account-audit][spool-hold][interruption][regression]") {
+    for (const bool timeout : {false, true}) {
+        CAPTURE(timeout);
+        AuditTree tree;
+        REQUIRE(std::filesystem::create_directory(tree.state() + "/spool"));
+        REQUIRE(::chmod((tree.state() + "/spool").c_str(), 0700) == 0);
+        tree.write({}, json_lines(complete_saved_attach_records(hex_invocation(330))));
+        daemon::AccountAuditLog log(tree.state(), "main", ::getuid());
+        std::atomic<bool> cancelled{false};
+        daemon::AccountAuditScanControl control;
+        control.cancelled = [&] { return cancelled.load(); };
+        control.deadline = RequestClock::now() + 1s;
+        const auto expires_at = *control.deadline.expires_at;
+        auto guard = acquire_guard(tree.coordinator(), std::move(control));
+        const auto next = make_intent(daemon::AccountAuditOperation::Send, hex_invocation(331));
+        daemon::AccountAuditAppendPermit permit;
+        REQUIRE(log.prepare_append(next, daemon::KnownAccountAuditPins{}, guard, permit).status ==
+                daemon::AccountAuditInspectionStatus::Clean);
+        auto hooks = std::make_shared<daemon::testing::FileSpoolHooks>();
+        hooks->at_stage = [&](daemon::FileSpoolStage stage) {
+            if (stage == daemon::FileSpoolStage::BeforeCleanupRootSync) {
+                if (timeout) {
+                    std::this_thread::sleep_until(expires_at + 1ms);
+                } else {
+                    cancelled = true;
+                }
+            }
+        };
+        daemon::AccountAuditFailure failure;
+        CHECK_FALSE(permit.release_absent_spool_holds(guard, failure, hooks));
+        REQUIRE(failure.interruption);
+        CHECK(*failure.interruption ==
+              (timeout ? daemon::AccountAuditFailure::Interruption::Deadline
+                       : daemon::AccountAuditFailure::Interruption::Cancelled));
+    }
+}
+
 TEST_CASE("account audit hole-first rotation covers every occupancy mask",
           "[account-audit][rotation]") {
     for (unsigned mask = 0; mask < 16; ++mask) {
@@ -3793,6 +3911,8 @@ TEST_CASE("account audit spool holds require durable cleanup receipts before evi
         daemon::AccountAuditAppendPermit permit;
         REQUIRE(log.prepare_append(next, daemon::KnownAccountAuditPins{}, guard, permit).status ==
                 daemon::AccountAuditInspectionStatus::Clean);
+        daemon::AccountAuditFailure absent_release_failure;
+        REQUIRE(permit.release_absent_spool_holds(guard, absent_release_failure));
         auto holds = permit.issue_spool_holds();
         REQUIRE(holds.size() == 1);
         CHECK(holds.front().audit_generation() == static_cast<std::uint64_t>(oldest.st_ino));

@@ -640,7 +640,7 @@ TEST_CASE("write kernel resamples both epochs and hands off dispatch revalidatio
     auto hooks = archive_hooks(archive_plan(), dispatches);
     json revalidated_proof;
     hooks.revalidate_auth_and_schedule = [&](const daemon::write_contract::Plan&) {
-        CHECK(samples == 2);
+        CHECK(samples == 3);
         daemon::WriteDispatchPreparation preparation{
             {{"tdlib_function", "addChatToList"},
              {"dispatch_token", "0123456789abcdef0123456789abcdef"},
@@ -663,8 +663,13 @@ TEST_CASE("write kernel resamples both epochs and hands off dispatch revalidatio
     };
 
     CHECK(kernel.run(request, hooks).status == daemon::WriteKernelStatus::Completed);
-    CHECK(samples == 2);
+    CHECK(samples == 3);
     CHECK(dispatches == 1);
+    auto guard = tree.foundation()->acquire_epoch();
+    const auto store = tree.foundation()->store().inspect(guard);
+    REQUIRE(store.status == daemon::IdempotencyInspectionStatus::Clean);
+    REQUIRE(store.snapshot.entries.size() == 1);
+    CHECK(store.snapshot.entries.front().created_at == 1'700'000'002);
 }
 
 TEST_CASE("dispatch observations are audit-first and store-second before later TD events",
@@ -996,7 +1001,7 @@ TEST_CASE("write kernel expiry equality and post-intent cancellation preserve or
     }
 }
 
-TEST_CASE("cancellation observed after dispatch retains an open unknown invocation",
+TEST_CASE("cancellation after confirmed dispatch preserves durable proof without delivery",
           "[write-kernel][dispatch][cancellation][durability]") {
     const KernelTree tree;
     const daemon::WriteKernel kernel(tree.foundation());
@@ -1022,13 +1027,11 @@ TEST_CASE("cancellation observed after dispatch retains an open unknown invocati
 
     auto guard = tree.foundation()->acquire_epoch();
     const auto audit = tree.foundation()->audit().inspect(guard);
-    CHECK(audit.status == daemon::AccountAuditInspectionStatus::Open);
-    REQUIRE(audit.oldest_open);
-    CHECK(audit.oldest_open->dispatch_started);
+    CHECK(audit.status == daemon::AccountAuditInspectionStatus::Clean);
     const auto store = tree.foundation()->store().inspect(guard);
     REQUIRE(store.status == daemon::IdempotencyInspectionStatus::Clean);
     REQUIRE(store.snapshot.entries.size() == 1);
-    CHECK(store.snapshot.entries.front().state == daemon::IdempotencyEntryState::Pending);
+    CHECK(store.snapshot.entries.front().state == daemon::IdempotencyEntryState::Completed);
 }
 
 TEST_CASE("explicit send failure closes mutation-none without proof and removes pending",
@@ -1354,6 +1357,46 @@ TEST_CASE("write kernel contains post-intent exceptions without a dispatcher gen
     CHECK_FALSE(result->terminal);
     CHECK(dispatches == 0);
     CHECK(shutdowns == 1);
+}
+
+TEST_CASE("pre-intent hook exceptions produce a redacted structured internal error",
+          "[write-kernel][pre-intent][exception][regression]") {
+    const KernelTree tree;
+    const daemon::WriteKernel kernel(tree.foundation());
+    std::atomic<int> dispatches{0};
+    auto hooks = archive_hooks(archive_plan(), dispatches);
+    auto request = archive_request("00000000000000000000000000000094", 1'700'000'000);
+    SECTION("admission") {
+        hooks.admit = []() -> daemon::WriteAdmissionOutcome {
+            throw std::runtime_error("private hook payload");
+        };
+    }
+    SECTION("planning") {
+        hooks.plan = [](const daemon::WriteAdmission&) -> daemon::WritePlanningOutcome {
+            throw std::runtime_error("private hook payload");
+        };
+    }
+    SECTION("principal revalidation") {
+        hooks.revalidate_principal = []() -> std::optional<json> {
+            throw std::runtime_error("private hook payload");
+        };
+    }
+    SECTION("clock") {
+        request.sample_now = []() -> std::uint64_t {
+            throw std::runtime_error("private hook payload");
+        };
+    }
+    const auto result = kernel.run(request, hooks);
+    CHECK(result.status == daemon::WriteKernelStatus::Rejected);
+    REQUIRE(result.terminal);
+    CHECK((*result.terminal)["code"] == "INTERNAL");
+    CHECK((*result.terminal)["details"] ==
+          json{{"operation", "chat_archive"}, {"reason", "internal_error"}});
+    CHECK(result.terminal->dump().find("private hook payload") == std::string::npos);
+    CHECK(dispatches == 0);
+    auto guard = tree.foundation()->acquire_epoch();
+    CHECK(tree.foundation()->audit().inspect(guard).status ==
+          daemon::AccountAuditInspectionStatus::Clean);
 }
 
 TEST_CASE("write kernel emits exact preflight timeout after waits and config CAS",

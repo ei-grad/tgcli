@@ -28,7 +28,7 @@ class RawCoordinator final {
     core::TdClient& client_;
     std::string account_;
     raw::audit_v3::Log audit_;
-    std::mutex audit_mutex_;
+    std::timed_mutex audit_mutex_;
 };
 
 void register_raw_command(Dispatcher& dispatcher, RawCoordinator& coordinator);

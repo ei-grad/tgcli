@@ -103,7 +103,8 @@ class FakeM2Read {
     }
 
     void respond_chat(tgcli::core::TdChatKind kind = tgcli::core::TdChatKind::BasicGroup,
-                      std::int64_t related_id = 77, std::optional<bool> is_forum = std::nullopt) {
+                      std::int64_t related_id = 77, std::optional<bool> is_forum = std::nullopt,
+                      std::optional<tgcli::core::TdMessageSummary> last_message = std::nullopt) {
         respond(tgcli::core::TdFunctionKind::GetChat,
                 tgcli::core::TdChat{.id = -1001,
                                     .title = "Project",
@@ -119,7 +120,7 @@ class FakeM2Read {
                                     .unread_mention_count = 1,
                                     .unread_reaction_count = 0,
                                     .unread_poll_vote_count = 0,
-                                    .last_message = std::nullopt,
+                                    .last_message = std::move(last_message),
                                     .permissions = std::nullopt,
                                     .notification_settings = std::nullopt});
         if (kind == tgcli::core::TdChatKind::Supergroup ||
@@ -339,6 +340,26 @@ TEST_CASE("M2 chat info uses observed identity and exact type-specific reads",
     CHECK((*outcome.result)["folder_ids"] == json::array({2}));
     CHECK_THAT(*outcome.result, tgcli::test::matches_json_schema("chat-info.result.schema.json"));
     CHECK(fake.count(tgcli::core::TdFunctionKind::GetChat) == 1);
+}
+
+TEST_CASE("M2 chat info ignores a last message outside its result contract",
+          "[m2-long-read][chat-info][fake-boundary]") {
+    FakeM2Read fake;
+    auto pending = fake.dispatch(Command::Info, info_request());
+    fake.respond_me();
+    fake.respond_chat(tgcli::core::TdChatKind::BasicGroup, 77, std::nullopt,
+                      tgcli::core::TdMessageSummary{});
+    fake.respond(
+        tgcli::core::TdFunctionKind::GetBasicGroup,
+        tgcli::core::TdBasicGroup{
+            .id = 77, .member_count = 5, .is_active = true, .upgraded_to_supergroup_id = 0});
+    fake.respond(tgcli::core::TdFunctionKind::GetBasicGroupFullInfo,
+                 tgcli::core::TdBasicGroupFullInfo{
+                     .description = "project room", .creator_user_id = 42, .members = {}});
+    const auto outcome = pending.get();
+    REQUIRE(outcome.result);
+    CHECK((*outcome.result)["description"] == "project room");
+    CHECK_THAT(*outcome.result, tgcli::test::matches_json_schema("chat-info.result.schema.json"));
 }
 
 TEST_CASE("M2 chat info covers private supergroup channel and secret capability branches",
@@ -715,7 +736,7 @@ TEST_CASE("M2 rejects invalid continuation cursors before any TD call",
                                                  .chat_id = -1001,
                                                  .sender_user_id = std::nullopt,
                                                  .type = tgcli::daemon::SearchType::Any,
-                                                 .next_offset_message_id = 100,
+                                                 .next_offset_message_id = 101,
                                                  .next_offset = std::nullopt,
                                                  .last_raw_message_id = 100,
                                                  .last_raw_order = std::nullopt};
@@ -822,6 +843,40 @@ TEST_CASE("M2 members validate the complete structural page before identity hydr
     CHECK(fake.count(tgcli::core::TdFunctionKind::GetUser) == 0);
 }
 
+TEST_CASE("M2 search resumes from the last message as TDLib's exclusive marker",
+          "[m2-long-read][search][pagination][fake-boundary]") {
+    FakeM2Read fake;
+    auto first = fake.dispatch(Command::Search, search_request(1));
+    fake.respond_me();
+    fake.respond_chat();
+    fake.respond(tgcli::core::TdFunctionKind::SearchChatMessages,
+                 tgcli::core::TdFoundChatMessages{
+                     .total_count = 2, .messages = {message(100)}, .next_from_message_id = 100});
+    const auto page = first.get();
+    REQUIRE(page.result);
+    REQUIRE((*page.result)["items"].size() == 1);
+    CHECK((*page.result)["items"][0]["id"] == 100);
+    const auto cursor = (*page.result)["next"].get<std::string>();
+    auto request = search_request(1);
+    request.args["chat"] = nullptr;
+    request.args["query"] = nullptr;
+    request.args["limit"] = nullptr;
+    request.args["type"] = nullptr;
+    request.args["cursor"] = cursor;
+    auto second = fake.dispatch(Command::Search, std::move(request));
+    fake.respond_me();
+    fake.respond_chat();
+    fake.respond(tgcli::core::TdFunctionKind::SearchChatMessages,
+                 tgcli::core::TdFoundChatMessages{
+                     .total_count = 2, .messages = {message(90)}, .next_from_message_id = 0});
+    const auto continued = second.get();
+    REQUIRE(continued.result);
+    REQUIRE((*continued.result)["items"].size() == 1);
+    CHECK((*continued.result)["items"][0]["id"] == 90);
+    CHECK((*continued.result)["next"].is_null());
+    CHECK_THAT(*continued.result, tgcli::test::matches_json_schema("search.result.schema.json"));
+}
+
 TEST_CASE("M2 search rejects a nonadvancing marker without partial output",
           "[m2-long-read][search][fake-boundary]") {
     FakeM2Read fake;
@@ -830,7 +885,7 @@ TEST_CASE("M2 search rejects a nonadvancing marker without partial output",
     fake.respond_chat();
     fake.respond(tgcli::core::TdFunctionKind::SearchChatMessages,
                  tgcli::core::TdFoundChatMessages{
-                     .total_count = 2, .messages = {message(100)}, .next_from_message_id = 100});
+                     .total_count = 2, .messages = {message(100)}, .next_from_message_id = 101});
     const auto outcome = pending.get();
     CHECK_FALSE(outcome.result);
     REQUIRE(outcome.error);

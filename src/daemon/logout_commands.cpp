@@ -147,15 +147,25 @@ std::string not_authed_reason(AuthState state) {
 }
 
 std::int32_t retry_after(std::string_view message) {
+    constexpr std::string_view retry_marker = "retry after ";
+    constexpr std::string_view flood_marker = "FLOOD_WAIT_";
+    auto offset = message.find(retry_marker);
+    if (offset != std::string_view::npos) {
+        offset += retry_marker.size();
+    } else {
+        offset = message.find(flood_marker);
+        if (offset == std::string_view::npos) {
+            return 0;
+        }
+        offset += flood_marker.size();
+    }
     std::int32_t value = 0;
-    bool found = false;
-    for (const char character : message) {
+    for (const char character : message.substr(offset)) {
         if (character >= '0' && character <= '9') {
-            found = true;
             const auto digit = static_cast<std::int32_t>(character - '0');
             constexpr auto maximum = std::numeric_limits<std::int32_t>::max();
             value = value > (maximum - digit) / 10 ? maximum : value * 10 + digit;
-        } else if (found) {
+        } else {
             break;
         }
     }
@@ -253,13 +263,15 @@ LogoutCoordinator::LogoutCoordinator(core::TdClient& client, ConfigRuntime& conf
                                      paths::Environment environment, std::string account,
                                      std::string config_path,
                                      std::function<void()> audit_fatal_shutdown,
-                                     std::shared_ptr<const testing::LogoutHooks> hooks)
+                                     std::shared_ptr<const testing::LogoutHooks> hooks,
+                                     std::shared_ptr<AccountAuditCoordinator> audit_coordinator)
     : client_(client), config_runtime_(config_runtime), environment_(std::move(environment)),
       account_(std::move(account)), config_path_(std::move(config_path)),
       config_store_(config_path_, {}, environment_.uid),
       audit_fatal_shutdown_(std::move(audit_fatal_shutdown)), hooks_(std::move(hooks)),
       audit_(paths::account_state_dir(account_, environment_), account_, environment_.uid,
-             hooks_ ? hooks_->audit : nullptr) {}
+             hooks_ ? hooks_->audit : nullptr),
+      audit_coordinator_(std::move(audit_coordinator)) {}
 
 LogoutCoordinator::OperationPermit::~OperationPermit() {
     if (owner_ != nullptr) {
@@ -268,7 +280,7 @@ LogoutCoordinator::OperationPermit::~OperationPermit() {
 }
 
 LogoutCoordinator::OperationPermit::OperationPermit(OperationPermit&& other) noexcept
-    : owner_(std::exchange(other.owner_, nullptr)) {}
+    : owner_(std::exchange(other.owner_, nullptr)), epoch_(std::move(other.epoch_)) {}
 
 LogoutCoordinator::OperationPermit&
 LogoutCoordinator::OperationPermit::operator=(OperationPermit&& other) noexcept {
@@ -277,6 +289,7 @@ LogoutCoordinator::OperationPermit::operator=(OperationPermit&& other) noexcept 
             owner_->release_operation();
         }
         owner_ = std::exchange(other.owner_, nullptr);
+        epoch_ = std::move(other.epoch_);
     }
     return *this;
 }
@@ -304,6 +317,31 @@ LogoutCoordinator::acquire_operation(RequestSession& session) {
     if (!request_active(session)) {
         return std::nullopt;
     }
+    std::optional<AccountAuditCoordinator::Guard> epoch;
+    if (audit_coordinator_) {
+        AccountAuditScanControl control;
+        control.deadline = session.deadline();
+        control.cancelled = [&session] { return session.cancellation_requested(); };
+        auto acquired = audit_coordinator_->lock(std::move(control));
+        if (const auto* failure = std::get_if<AccountAuditFailure>(&acquired)) {
+            if (failure->interruption == AccountAuditFailure::Interruption::Cancelled ||
+                !request_active(session)) {
+                return std::nullopt;
+            }
+            if (failure->interruption == AccountAuditFailure::Interruption::Deadline) {
+                std::optional<LogoutAuditInspection> snapshot;
+                {
+                    const std::lock_guard lock(operation_mutex_);
+                    snapshot = durable_audit_snapshot_;
+                }
+                report_recovery_deadline(session, snapshot);
+            } else {
+                report_audit_unavailable(session, "open_failed");
+            }
+            return std::nullopt;
+        }
+        epoch.emplace(std::get<AccountAuditCoordinator::Guard>(std::move(acquired)));
+    }
     std::unique_lock lock(operation_mutex_);
     const bool contended = operation_active_;
     const auto available = [this] { return !operation_active_; };
@@ -327,7 +365,7 @@ LogoutCoordinator::acquire_operation(RequestSession& session) {
         return std::nullopt;
     }
     operation_active_ = true;
-    return OperationPermit(*this);
+    return OperationPermit(*this, std::move(epoch));
 }
 
 void LogoutCoordinator::release_operation() {
@@ -557,6 +595,10 @@ bool LogoutCoordinator::preflight(RequestSession& session) {
 }
 
 bool LogoutCoordinator::preflight_read_only(RequestSession& session) {
+    auto operation = acquire_operation(session);
+    if (!operation) {
+        return false;
+    }
     const auto inspection = audit_.inspect();
     publish_audit_snapshot(inspection);
     if (inspection.status == LogoutAuditInspectionStatus::Clean) {
@@ -790,6 +832,12 @@ void LogoutCoordinator::logout(const proto::Request& request, RequestSession& se
     if (!intent) {
         session.error("INTERNAL", "cannot create logout audit intent",
                       {{"operation", "audit"}, {"reason", "internal_error"}}, kGeneric);
+        return;
+    }
+    const auto audit_inspection = audit_.inspect();
+    if (audit_inspection.status != LogoutAuditInspectionStatus::Clean ||
+        audit_inspection.has_open_account_write) {
+        report_audit_unavailable(session, "path_invalid");
         return;
     }
     if (hooks_ && hooks_->before_intent) {

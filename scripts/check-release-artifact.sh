@@ -826,10 +826,12 @@ verify_schema_package() {
     local package_root="$1"
     local source_directory="$2"
 
-    python3 - "$package_root" "$source_directory" <<'PY'
+    python3 - "$package_root" "$source_directory" "${3:-}" <<'PY'
 import json
 import pathlib
+import re
 import stat
+import subprocess
 import sys
 
 
@@ -844,31 +846,44 @@ def require(condition: bool, message: str) -> None:
 
 package_root = pathlib.Path(sys.argv[1])
 source_directory = pathlib.Path(sys.argv[2])
-expected_catalog = {
-    "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
-    "commands": {
-        "listen": {
-            "item": "listen.item.schema.json",
-            "error": "stream.error.schema.json",
-        },
-        "wait-for": {
-            "result": "wait-for.result.schema.json",
-            "error": "stream.error.schema.json",
-        },
-    },
+catalog_kinds = {
+    "manifest.json": {"result"},
+    "stream-manifest.json": {"result", "item", "error"},
+    "error-manifest.json": {"error"},
 }
-expected_stream_files = {
-    "listen.item.schema.json",
-    "stream-manifest.json",
-    "stream.error.schema.json",
-    "wait-for.result.schema.json",
-}
-expected_session_files = {
-    "session-list.result.schema.json",
-    "session-terminate.result.schema.json",
-    "session.error.schema.json",
-}
-expected_files = expected_stream_files | expected_session_files
+expected_files = set(catalog_kinds)
+command_schemas = {}
+for component in (source_directory, *source_directory.parents):
+    require(component.is_dir() and not component.is_symlink(),
+            "source schema directory is missing or unsafe")
+for catalog_name, allowed_kinds in catalog_kinds.items():
+    catalog_file = source_directory / catalog_name
+    require(catalog_file.is_file() and not catalog_file.is_symlink(),
+            f"source {catalog_name} is missing or unsafe")
+    try:
+        catalog = json.loads(catalog_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        fail(f"{catalog_name} is invalid: {error}")
+    require(isinstance(catalog, dict) and
+            catalog.get("schemaDialect") == "https://json-schema.org/draft/2020-12/schema",
+            f"{catalog_name} dialect is invalid")
+    commands = catalog.get("commands")
+    require(isinstance(commands, dict), f"{catalog_name} commands are invalid")
+    for command, contracts in commands.items():
+        require(isinstance(command, str) and
+                re.fullmatch(r"[a-z0-9][a-z0-9-]*( [a-z0-9][a-z0-9-]*)*", command),
+                f"{catalog_name} command is invalid")
+        require(isinstance(contracts, dict) and contracts and
+                set(contracts) <= allowed_kinds, f"{catalog_name} contract is invalid")
+        merged = command_schemas.setdefault(command, {})
+        for kind, filename in contracts.items():
+            require(isinstance(filename, str) and
+                    re.fullmatch(r"[a-z0-9][a-z0-9._-]*\.schema\.json", filename),
+                    f"{catalog_name.removesuffix('.json').replace('-', ' ')} contains unsafe schema reference")
+            require(kind not in merged or merged[kind] == filename,
+                    f"conflicting schema mapping for {command} {kind}")
+            merged[kind] = filename
+            expected_files.add(filename)
 
 try:
     package_root_mode = package_root.lstat().st_mode
@@ -935,34 +950,7 @@ for filename in sorted(expected_files):
     )
     require(packaged_file.read_bytes() == source_file.read_bytes(), f"packaged {filename} differs")
 
-try:
-    catalog = json.loads((package_directory / "stream-manifest.json").read_text(encoding="utf-8"))
-except (OSError, UnicodeError, json.JSONDecodeError) as error:
-    fail(f"stream manifest is invalid: {error}")
-
-commands = catalog.get("commands") if isinstance(catalog, dict) else None
-require(isinstance(commands, dict), "stream manifest commands are invalid")
-referenced_files = []
-for contracts in commands.values():
-    require(isinstance(contracts, dict), "stream manifest command contract is invalid")
-    for filename in contracts.values():
-        require(isinstance(filename, str), "stream manifest schema reference is invalid")
-        reference = pathlib.PurePosixPath(filename)
-        require(
-            not reference.is_absolute()
-            and len(reference.parts) == 1
-            and reference.parts[0] not in {"", ".", ".."},
-            f"stream manifest contains unsafe schema reference: {filename}",
-        )
-        referenced_files.append(filename)
-
-require(catalog == expected_catalog, "stream manifest contract differs")
-referenced = set(referenced_files)
-require(
-    referenced == expected_stream_files - {"stream-manifest.json"},
-    "stream manifest and packaged schemas are not bijective",
-)
-for filename in sorted(expected_files - {"stream-manifest.json"}):
+for filename in sorted(expected_files - set(catalog_kinds)):
     try:
         schema = json.loads((package_directory / filename).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
@@ -972,6 +960,28 @@ for filename in sorted(expected_files - {"stream-manifest.json"}):
         and schema.get("$schema") == "https://json-schema.org/draft/2020-12/schema",
         f"packaged {filename} has an invalid dialect",
     )
+if sys.argv[3]:
+    for command, contracts in sorted(command_schemas.items()):
+        result = subprocess.run(
+            [sys.argv[3], "schema", "--all", *command.split()],
+            capture_output=True, check=False,
+        )
+        require(result.returncode == 0 and not result.stderr,
+                f"schema discovery failed for {command}")
+        expected_bytes = b"{" + b",".join(
+            json.dumps(kind).encode() + b":" +
+            (package_directory / contracts[kind]).read_bytes().removesuffix(b"\n")
+            for kind in ("result", "item", "error") if kind in contracts
+        ) + b"}\n"
+        require(result.stdout == expected_bytes,
+                f"embedded schema bytes differ for {command}")
+        expected = {kind: json.loads((package_directory / filename).read_bytes())
+                    for kind, filename in contracts.items()}
+        try:
+            require(json.loads(result.stdout) == expected,
+                    f"embedded schema differs for {command}")
+        except (UnicodeError, json.JSONDecodeError) as error:
+            fail(f"schema discovery returned invalid JSON: {error}")
 PY
 }
 
@@ -1408,8 +1418,8 @@ case "${1:-}" in
         verify_remote_tag "$2" "$3" "$4"
         ;;
     verify-schema-package)
-        [[ "$#" -eq 3 ]] || usage
-        verify_schema_package "$2" "$3"
+        [[ "$#" -eq 3 || "$#" -eq 4 ]] || usage
+        verify_schema_package "$2" "$3" "${4:-}"
         ;;
     verify-command-assets-package)
         [[ "$#" -eq 5 ]] || usage

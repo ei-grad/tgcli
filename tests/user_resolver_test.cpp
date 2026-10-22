@@ -285,6 +285,18 @@ TEST_CASE("user resolver accepts exact usernames and public profile links for bo
     }
 }
 
+TEST_CASE("public user resolution accepts username casing returned by Telegram",
+          "[resolver][user-resolver][public][fake-boundary]") {
+    UserResolverHarness harness;
+    auto pending = harness.resolve("@HeLpEr");
+    harness.respond_me();
+    harness.respond(tgcli::core::TdFunctionKind::SearchPublicChat, private_chat(88, "Helper"));
+    harness.respond(tgcli::core::TdFunctionKind::GetUser,
+                    UserResolverHarness::user(88, "Helper", {}, false, {"helper"}));
+    const auto outcome = pending.get();
+    CHECK(resolved(outcome).id == 88);
+}
+
 TEST_CASE("global user substring scans the complete contacts domain with exact case",
           "[resolver][user-resolver][contacts][fake-boundary]") {
     UserResolverHarness harness;

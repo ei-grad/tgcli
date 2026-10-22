@@ -18,6 +18,99 @@ are frozen, but no v1.0.0 tag or public package has been published.
 remaining external release evidence. Prepared AUR, Homebrew, and systemd assets
 are documented in [docs/packaging.md](docs/packaging.md).
 
+## Build and install
+
+The development build needs CMake 3.24+, a C++20 compiler, Ninja, ccache,
+Git, Python 3.10+, gperf, OpenSSL and zlib development headers. The test
+suite also needs Node.js and Bash; install zsh to exercise its completion
+tests (otherwise that test is reported as skipped).
+
+On Ubuntu 24.04:
+
+```sh
+sudo apt-get install build-essential cmake ninja-build ccache git python3 \
+  gperf libssl-dev zlib1g-dev nodejs zsh
+```
+
+On macOS, install the Xcode command-line tools and the build dependencies:
+
+```sh
+brew install cmake ninja ccache gperf openssl@3 node zsh
+```
+
+Build the pinned TDLib prefix once and reuse it. Both variables below are
+required by the presets: the prefix supplies libraries and internal JSON
+headers; the source checkout supplies the authenticated source-contract tests.
+Distro TDLib packages do not provide the required internal headers.
+
+```sh
+export TDLIB_SRC="$HOME/.cache/tgcli-dev/td"
+export TGCLI_TDLIB_PREFIX="$HOME/.cache/tgcli-dev/tdlib-a17f87c4cff7"
+./scripts/build-tdlib.sh "$TGCLI_TDLIB_PREFIX"
+cmake --preset release
+cmake --build --preset release
+ctest --test-dir build/release --output-on-failure
+cmake --install build/release --prefix "$HOME/.local"
+```
+
+Put `$HOME/.local/bin` on `PATH` when installing there. The default install
+also includes the man page, completions and systemd user-service template.
+Prepared AUR/Homebrew definitions still have pre-release checksum placeholders;
+see [packaging instructions](docs/packaging.md).
+
+For Linux ThreadSanitizer testing, use Clang 18 and its matching compiler-rt
+runtime, as the CI TSan profile does:
+
+```sh
+sudo apt-get install clang-18 libclang-rt-18-dev
+cmake --fresh --preset tsan -DCMAKE_CXX_COMPILER=clang++-18
+setarch "$(uname -m)" -R cmake --build --preset tsan
+setarch "$(uname -m)" -R ctest --preset tsan
+```
+
+Keep the `TDLIB_SRC` and `TGCLI_TDLIB_PREFIX` exports from the build example.
+`--fresh` avoids reusing a cache configured with a different compiler. The
+TSan preset excludes real TDLib tests because the shared prefix is
+uninstrumented. Under Linux Clang TSan, the allocation and callback-safety
+probes use the shared compiler-rt runtime so their global `new`/`delete`
+replacements can interpose it. Both probes still run; the main binary and
+unit-test target retain their normal runtime linkage.
+GCC 13's TSan runtime does not intercept
+`pthread_mutex_clocklock`, which libstdc++ 13 uses for timed mutex waits with
+the steady clock; it can consequently report an unlock of an unlocked mutex
+for a valid contended lock. Clang 18's runtime covers that operation. Debug,
+ASan and macOS builds keep their existing compiler selection.
+
+## First login and read-only use
+
+Obtain your Telegram application `api_id` and `api_hash` at
+[my.telegram.org](https://my.telegram.org). Run login from a terminal; it
+prompts for app credentials and the required authentication challenges:
+
+```sh
+tgcli login
+TGCLI_ALLOW_WRITE=0 tgcli me
+TGCLI_ALLOW_WRITE=0 tgcli chats -n 20
+TGCLI_ALLOW_WRITE=0 tgcli --json read @somechannel -n 50
+```
+
+`login` creates the initial `main` account and stores its application
+credentials in the private configuration. Phone codes, 2FA passwords and bot
+tokens are entered through hidden prompts or configured credential hooks;
+do not place them in command arguments. QR login uses `tgcli login --qr`;
+bot login uses `tgcli login --bot` and prompts for the token.
+
+For a second account, run `tgcli account add work`, then
+`tgcli --account work login`. Select the default with `tgcli account use work`.
+Configuration lives at `${XDG_CONFIG_HOME:-$HOME/.config}/tgcli/config.toml`.
+`tgcli account show main` reports paths and credential sources without values.
+
+`TGCLI_ALLOW_WRITE=0` denies Telegram writes even when configuration grants
+them. To perform a deliberate write, remove that deny and pass `--allow-write`;
+use `--dry-run` first to inspect its plan. Destructive operations additionally
+require confirmation. `tgcli <command> --help` shows command options;
+`tgcli schema --all <command>` prints its result/item/error contracts.
+
 ## Target v1 highlights
 
 - **No cache ceremony** — tdlib's local database serves reads instantly and

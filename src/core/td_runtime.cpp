@@ -312,8 +312,79 @@ void transfer(std::string& source, std::string& destination) {
     destination.assign(source);
 }
 
+void wipe_native_auth_function(NativeFunctionPtr& native,
+                               const secure::WipeObserver& observer = {}) noexcept {
+    if (native == nullptr) {
+        return;
+    }
+    const auto erase = [&](std::string& value) { secure::wipe(value, observer, "td_auth_native"); };
+    switch (native->get_id()) {
+    case td_api::setTdlibParameters::ID: {
+        auto& value = static_cast<td_api::setTdlibParameters&>(*native);
+        erase(value.database_encryption_key_);
+        erase(value.api_hash_);
+        break;
+    }
+    case td_api::setAuthenticationPhoneNumber::ID:
+        erase(static_cast<td_api::setAuthenticationPhoneNumber&>(*native).phone_number_);
+        break;
+    case td_api::checkAuthenticationBotToken::ID:
+        erase(static_cast<td_api::checkAuthenticationBotToken&>(*native).token_);
+        break;
+    case td_api::setAuthenticationEmailAddress::ID:
+        erase(static_cast<td_api::setAuthenticationEmailAddress&>(*native).email_address_);
+        break;
+    case td_api::checkAuthenticationEmailCode::ID: {
+        auto& value = static_cast<td_api::checkAuthenticationEmailCode&>(*native);
+        if (value.code_ != nullptr &&
+            value.code_->get_id() == td_api::emailAddressAuthenticationCode::ID) {
+            erase(static_cast<td_api::emailAddressAuthenticationCode&>(*value.code_).code_);
+        }
+        break;
+    }
+    case td_api::checkAuthenticationCode::ID:
+        erase(static_cast<td_api::checkAuthenticationCode&>(*native).code_);
+        break;
+    case td_api::registerUser::ID: {
+        auto& value = static_cast<td_api::registerUser&>(*native);
+        erase(value.first_name_);
+        erase(value.last_name_);
+        break;
+    }
+    case td_api::checkAuthenticationPassword::ID:
+        erase(static_cast<td_api::checkAuthenticationPassword&>(*native).password_);
+        break;
+    default:
+        break;
+    }
+}
+
+class NativeAuthWipeGuard {
+  public:
+    explicit NativeAuthWipeGuard(NativeFunctionPtr& value) noexcept : value_(&value) {}
+    ~NativeAuthWipeGuard() {
+        wipe_native_auth_function(*value_);
+    }
+    NativeAuthWipeGuard(const NativeAuthWipeGuard&) = delete;
+    NativeAuthWipeGuard& operator=(const NativeAuthWipeGuard&) = delete;
+    NativeAuthWipeGuard(NativeAuthWipeGuard&&) = delete;
+    NativeAuthWipeGuard& operator=(NativeAuthWipeGuard&&) = delete;
+
+  private:
+    NativeFunctionPtr* value_;
+};
+
+TdRawFunctionWiper auth_request_wiper() {
+    return [](NativeFunctionPtr& value) { wipe_native_auth_function(value); };
+}
+
+TdRawFunctionWiper auth_request_wiper(const secure::WipeObserver& observer) {
+    return [observer](NativeFunctionPtr& value) { wipe_native_auth_function(value, observer); };
+}
+
 TdValue make_native_auth_function(TdAuthRequest request) {
     NativeFunctionPtr native;
+    const NativeAuthWipeGuard guard(native);
     std::vector<TdFunctionField> fields;
     switch (request.function) {
     case TdFunctionKind::SetAuthenticationPhoneNumber: {
@@ -355,6 +426,12 @@ TdValue make_native_auth_function(TdAuthRequest request) {
         break;
     case TdFunctionKind::CheckAuthenticationEmailCode: {
         auto code = td_api::make_object<td_api::emailAddressAuthenticationCode>();
+        const auto erase_code = [](decltype(code)* value) noexcept {
+            if (*value != nullptr) {
+                secure::wipe((*value)->code_);
+            }
+        };
+        const std::unique_ptr<decltype(code), decltype(erase_code)> code_guard(&code, erase_code);
         code->code_ = request.value;
         wipe(request.value);
         native = td_api::make_object<td_api::checkAuthenticationEmailCode>(std::move(code));
@@ -385,8 +462,9 @@ TdValue make_native_auth_function(TdAuthRequest request) {
     default:
         throw std::invalid_argument("unsupported authentication function factory request");
     }
-    return TdValue::function(std::move(native),
-                             TdFunctionData{request.function, std::move(fields)});
+    return TdValue::sensitive_function(
+        native, TdFunctionData{request.function, std::move(fields)},
+        [](NativeFunctionPtr& value) { wipe_native_auth_function(value); });
 }
 
 td_api::object_ptr<td_api::ReactionType> make_native_reaction(const TdReactionType& reaction) {
@@ -2769,10 +2847,11 @@ TdValue convert_user_full_info_response(const NativeObjectPtr& object) {
         return unexpected_direct_response(object);
     }
     const auto& info = static_cast<const td_api::userFullInfo&>(*object);
-    if (info.bio_ == nullptr || !common::valid_utf8(info.bio_->text_)) {
+    if (info.bio_ != nullptr && !common::valid_utf8(info.bio_->text_)) {
         return unexpected_direct_response(object);
     }
-    return TdValue::from(TdUserFullInfo{.description = info.bio_->text_});
+    return TdValue::from(
+        TdUserFullInfo{.description = info.bio_ ? info.bio_->text_ : std::string{}});
 }
 
 TdValue convert_basic_group_response(const NativeObjectPtr& object) {
@@ -4847,9 +4926,12 @@ class ProductionTdRuntime final : public TdRuntime {
             parameters.use_secret_chats, parameters.api_id, parameters.api_hash,
             parameters.system_language_code, parameters.device_model, parameters.system_version,
             parameters.application_version);
+        const NativeAuthWipeGuard guard(native);
         wipe(parameters.database_encryption_key);
         wipe(parameters.api_hash);
-        return TdValue::function(std::move(native), std::move(description));
+        return TdValue::sensitive_function(
+            native, std::move(description),
+            [](NativeFunctionPtr& value) { wipe_native_auth_function(value); });
     }
 
     TdValue make_auth_function(TdAuthRequest request) override {
@@ -5281,7 +5363,7 @@ class ProductionTdRuntime final : public TdRuntime {
         if (is_raw && (!function.raw_request_wiper() || !function.raw_response_wiper())) {
             throw std::invalid_argument("raw TdClient request is missing an ownership wiper");
         }
-        auto request_wiper = is_raw ? function.raw_request_wiper() : TdRawFunctionWiper{};
+        auto request_wiper = is_raw ? function.raw_request_wiper() : auth_request_wiper();
         const bool is_authorization_state_query =
             (*native_function)->get_id() == td_api::getAuthorizationState::ID;
         {
@@ -5397,6 +5479,34 @@ class ProductionTdRuntime final : public TdRuntime {
 } // namespace
 
 namespace detail {
+
+TdValue make_production_auth_function_for_test(TdAuthRequest request) {
+    ProductionTdRuntime runtime;
+    return runtime.make_auth_function(std::move(request));
+}
+
+TdValue make_production_tdlib_parameters_for_test(TdlibParameters parameters) {
+    ProductionTdRuntime runtime;
+    return runtime.make_set_tdlib_parameters(std::move(parameters));
+}
+
+TdRawTransferEvidence
+production_auth_function_transfer_for_test(TdValue& function, bool consume,
+                                           const secure::WipeObserver& observer) {
+    auto* native = function.get_if<NativeFunctionPtr>();
+    if (native == nullptr || *native == nullptr) {
+        return {};
+    }
+    const auto* identity = native->get();
+    ProductionFunctionTransfer transfer(*native, auth_request_wiper(observer));
+    NativeFunctionPtr tdlib_owned;
+    if (consume) {
+        tdlib_owned = transfer.argument();
+    }
+    return {.source_released = *native == nullptr,
+            .exact_identity = !consume || tdlib_owned.get() == identity,
+            .transfer_consumed = transfer.consumed()};
+}
 
 TdRawTransferEvidence production_consume_raw_function_for_test(TdValue& function) {
     auto* native = function.get_if<NativeFunctionPtr>();

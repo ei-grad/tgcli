@@ -44,3 +44,11 @@ The unit applies process and filesystem hardening without making the user's XDG
 data/state trees read-only. It permits only Unix, IPv4, and IPv6 sockets needed
 for the local protocol and Telegram network access. `UMask=0077` complements
 tgcli's own exact ownership and mode checks.
+
+The filesystem sandbox requires working unprivileged user namespaces. Hosts
+that disable them can fail before tgcli starts with systemd status
+`226/NAMESPACE`; `Restart=on-failure` then retries every two seconds. Inspect
+`journalctl --user -u tgcli@main.service` and stop the instance while fixing
+the host policy. If that policy intentionally forbids namespaces, run the
+daemon directly with `tgcli --account main daemon run`, or create a local
+unit override after reviewing the loss of filesystem isolation.

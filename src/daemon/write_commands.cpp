@@ -202,6 +202,7 @@ struct ChatJoinState {
 
 struct DirectWriteDefinition {
     proto::M3Operation operation = proto::M3Operation::MsgEdit;
+    ResolverPrincipal principal;
     std::function<WriteAdmissionOutcome()> admit;
     std::function<WritePlanningOutcome()> plan;
     std::function<std::optional<write_contract::StoredTerminal>(const write_contract::Plan&,
@@ -376,6 +377,23 @@ json not_authed_terminal(std::string_view account, core::AuthState state) {
                      {"state", core::auth_state_name(state)},
                      {"reason", "authorization_lost"}},
                     kNotAuthed);
+}
+
+bool matches_principal(const std::shared_ptr<const core::AuthStateSnapshot>& current,
+                       const ResolverPrincipal& principal) {
+    return current && current->data.state == core::AuthState::Ready &&
+           current->client_id == principal.client_id &&
+           current->client_generation == principal.client_generation &&
+           current->auth_sequence == principal.auth_sequence;
+}
+
+std::shared_ptr<const core::AuthStateSnapshot>
+dispatch_auth_state(core::TdClient& client,
+                    const std::shared_ptr<const testing::WriteCoordinatorHooks>& hooks) {
+    if (hooks && hooks->before_dispatch_principal_cas) {
+        hooks->before_dispatch_principal_cas();
+    }
+    return client.auth_state();
 }
 
 json shutdown_terminal() {
@@ -1261,8 +1279,8 @@ WriteConfirmationOutcome confirm_delete(const write_contract::Plan& plan, Reques
     auto answer = session.challenge({proto::ChallengeKind::DestructiveConfirmation,
                                      std::nullopt,
                                      std::nullopt,
-                                     "Delete " + std::to_string(count) + " message(s) from \"" +
-                                         chat.at("title").get<std::string>() + "\" (" +
+                                     "Delete " + std::to_string(count) + " message(s) from " +
+                                         chat.at("title").dump(-1, ' ', true) + " (" +
                                          chat.at("id").dump() + ")? [y/N] ",
                                      {{"action", "msg_delete"}, {"target", plan.value()}},
                                      false});
@@ -1298,7 +1316,7 @@ WriteConfirmationOutcome confirm_leave(const write_contract::Plan& plan, Request
     auto answer = session.challenge({proto::ChallengeKind::DestructiveConfirmation,
                                      std::nullopt,
                                      std::nullopt,
-                                     "Leave \"" + chat.at("title").get<std::string>() + "\" (" +
+                                     "Leave " + chat.at("title").dump(-1, ' ', true) + " (" +
                                          chat.at("id").dump() + ")? [y/N] ",
                                      {{"action", "chat_leave"}, {"target", plan.value()}},
                                      false});
@@ -1420,9 +1438,11 @@ void execute_direct_write(
     };
     hooks.post_intent = std::move(definition.post_intent);
     const auto operation = definition.operation;
+    const auto principal = definition.principal;
     const auto dispatch = std::move(definition.dispatch);
     hooks.revalidate_auth_and_schedule =
-        [&client, &session, &request, dispatch, operation, account = std::string(account),
+        [&client, &session, &request, dispatch, operation, principal,
+         account = std::string(account),
          coordinator_hooks](const write_contract::Plan& plan) -> WriteDispatchAdmissionOutcome {
         if (deadline_expired(session.deadline())) {
             return stored_from_terminal(
@@ -1432,8 +1452,8 @@ void execute_direct_write(
         if (session.cancellation_requested()) {
             return WriteDispatchStopped{};
         }
-        auto current = client.auth_state();
-        if (!current || current->data.state != core::AuthState::Ready) {
+        auto current = dispatch_auth_state(client, coordinator_hooks);
+        if (!matches_principal(current, principal)) {
             return stored_from_terminal(
                 operation, not_authed_terminal(account, current ? current->data.state
                                                                 : core::AuthState::Unknown));
@@ -1832,8 +1852,8 @@ void WriteCoordinator::send(const proto::Request& request, RequestSession& sessi
     hooks.revalidate_auth_and_schedule =
         [state, &resolver, &session, &request,
          this](const write_contract::Plan& plan) -> WriteDispatchAdmissionOutcome {
-        auto current = client_.get().auth_state();
-        if (!current || current->data.state != core::AuthState::Ready) {
+        auto current = dispatch_auth_state(client_.get(), hooks_);
+        if (!matches_principal(current, state->principal)) {
             const auto stopped = not_authed_terminal(account_, current ? current->data.state
                                                                        : core::AuthState::Unknown);
             return stored_from_terminal(proto::M3Operation::Send, stopped);
@@ -1884,7 +1904,7 @@ void WriteCoordinator::send(const proto::Request& request, RequestSession& sessi
             }
         }
         current = client_.get().auth_state();
-        if (!current || current->data.state != core::AuthState::Ready) {
+        if (!matches_principal(current, state->principal)) {
             const auto stopped = not_authed_terminal(account_, current ? current->data.state
                                                                        : core::AuthState::Unknown);
             return stored_from_terminal(proto::M3Operation::Send, stopped);
@@ -2333,8 +2353,8 @@ void WriteCoordinator::attach_saved_file(const proto::Request& request, RequestS
     hooks.revalidate_auth_and_schedule =
         [state, &session, &request,
          this](const write_contract::Plan& plan) -> WriteDispatchAdmissionOutcome {
-        auto current = client_.get().auth_state();
-        if (!current || current->data.state != core::AuthState::Ready) {
+        auto current = dispatch_auth_state(client_.get(), hooks_);
+        if (!matches_principal(current, state->principal)) {
             return stored_from_terminal(
                 operation, not_authed_terminal(account_, current ? current->data.state
                                                                  : core::AuthState::Unknown));
@@ -2549,6 +2569,7 @@ void WriteCoordinator::edit_message(const proto::Request& request, RequestSessio
                   .target = std::nullopt,
                   .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = proto::M3Operation::MsgEdit;
     definition.dispatch = state->dispatch;
     definition.admit = [state, this]() -> WriteAdmissionOutcome {
@@ -2669,6 +2690,7 @@ void WriteCoordinator::react_to_message(const proto::Request& request, RequestSe
                    .target = std::nullopt,
                    .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = proto::M3Operation::MsgReact;
     definition.dispatch = state->dispatch;
     definition.admit = [state, this]() -> WriteAdmissionOutcome {
@@ -2811,6 +2833,7 @@ void WriteCoordinator::pin_message(const proto::Request& request, RequestSession
                         .target = std::nullopt,
                         .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = operation;
     definition.dispatch = state->dispatch;
     definition.admit = [state, operation, this]() -> WriteAdmissionOutcome {
@@ -2919,6 +2942,7 @@ void WriteCoordinator::mark_chat_read(const proto::Request& request, RequestSess
                         .target = std::nullopt,
                         .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = operation;
     definition.dispatch = state->dispatch;
     definition.admit = [state, this]() -> WriteAdmissionOutcome {
@@ -3041,6 +3065,7 @@ void WriteCoordinator::mute_chat(const proto::Request& request, RequestSession& 
                       .target = std::nullopt,
                       .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = operation;
     definition.dispatch = state->dispatch;
     definition.admit = [state, operation, this]() -> WriteAdmissionOutcome {
@@ -3155,6 +3180,7 @@ void WriteCoordinator::pin_chat(const proto::Request& request, RequestSession& s
                         .target = std::nullopt,
                         .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = operation;
     definition.dispatch = state->dispatch;
     definition.admit = [state, operation, pinned, this]() -> WriteAdmissionOutcome {
@@ -3266,6 +3292,7 @@ void WriteCoordinator::archive_chat(const proto::Request& request, RequestSessio
                         .target = std::nullopt,
                         .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = operation;
     definition.dispatch = state->dispatch;
     definition.admit = [state, operation, archived, this]() -> WriteAdmissionOutcome {
@@ -3359,6 +3386,7 @@ void WriteCoordinator::join_chat(const proto::Request& request, RequestSession& 
                       .chat = std::nullopt,
                       .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = operation;
     definition.dispatch = state->dispatch;
     definition.admit = [state, this]() -> WriteAdmissionOutcome {
@@ -3580,6 +3608,7 @@ void WriteCoordinator::leave_chat(const proto::Request& request, RequestSession&
                         .target = std::nullopt,
                         .dispatch = std::make_shared<DirectDispatchState>()});
     DirectWriteDefinition definition;
+    definition.principal = state->principal;
     definition.operation = operation;
     definition.dispatch = state->dispatch;
     definition.admit = [state, this]() -> WriteAdmissionOutcome {
@@ -3808,8 +3837,8 @@ void WriteCoordinator::delete_messages(const proto::Request& request, RequestSes
         if (session.cancellation_requested()) {
             return WriteDispatchStopped{};
         }
-        auto current = client_.get().auth_state();
-        if (!current || current->data.state != core::AuthState::Ready) {
+        auto current = dispatch_auth_state(client_.get(), hooks_);
+        if (!matches_principal(current, state->principal)) {
             return stored_from_terminal(
                 proto::M3Operation::MsgDelete,
                 not_authed_terminal(account_,
@@ -3924,16 +3953,10 @@ void WriteCoordinator::delete_messages(const proto::Request& request, RequestSes
                     return {.terminal = stored_from_terminal(proto::M3Operation::MsgDelete, value),
                             .mutation_state = audit_state(outcome.mutation_state),
                             .mutation_confirmed = false};
-                } else if constexpr (std::is_same_v<Outcome, DirectMalformed>) {
+                } else {
                     return {.terminal =
                                 stored_from_terminal(proto::M3Operation::MsgDelete,
                                                      internal(proto::M3Operation::MsgDelete)),
-                            .mutation_state = audit_state(outcome.mutation_state),
-                            .mutation_confirmed = false};
-                } else {
-                    return {.terminal = stored_from_terminal(
-                                proto::M3Operation::MsgDelete,
-                                not_authed_terminal(account_, core::AuthState::Ready)),
                             .mutation_state = audit_state(outcome.mutation_state),
                             .mutation_confirmed = false};
                 }
@@ -4099,8 +4122,8 @@ void WriteCoordinator::forward_messages(const proto::Request& request, RequestSe
         if (session.cancellation_requested()) {
             return WriteDispatchStopped{};
         }
-        auto current = client_.get().auth_state();
-        if (!current || current->data.state != core::AuthState::Ready) {
+        auto current = dispatch_auth_state(client_.get(), hooks_);
+        if (!matches_principal(current, state->principal)) {
             return stored_from_terminal(
                 operation, not_authed_terminal(account_, current ? current->data.state
                                                                  : core::AuthState::Unknown));

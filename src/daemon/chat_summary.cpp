@@ -60,8 +60,8 @@ bool valid_identity(const core::TdChat& chat, const ChatIdentity& identity,
 
 } // namespace
 
-std::optional<ChatSummary> materialize_chat_summary(const core::TdChat& chat,
-                                                    ChatIdentity identity) {
+std::optional<ChatSummary> materialize_chat_summary(const core::TdChat& chat, ChatIdentity identity,
+                                                    bool include_last_message) {
     const auto type = chat_type_name(chat.kind);
     if (!type || !valid_identity(chat, identity, *type) || chat.unread_count < 0 ||
         chat.unread_mention_count < 0 || chat.unread_reaction_count < 0 ||
@@ -84,7 +84,7 @@ std::optional<ChatSummary> materialize_chat_summary(const core::TdChat& chat,
     folder_ids.erase(std::unique(folder_ids.begin(), folder_ids.end()), folder_ids.end());
 
     std::optional<MessageSummary> last_message;
-    if (chat.last_message) {
+    if (include_last_message && chat.last_message) {
         last_message = materialize_message_summary(*chat.last_message);
         if (!last_message || last_message->chat_id != chat.id) {
             return std::nullopt;

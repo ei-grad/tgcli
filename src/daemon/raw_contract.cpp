@@ -553,9 +553,17 @@ const RawTdConstructorSpec* constructor_by_name(std::string_view name) {
 }
 
 const RawTdConstructorSpec* constructor_by_id(std::int32_t identifier) {
+    static const auto index = [] {
+        std::array<const RawTdConstructorSpec*, kRawTdConstructors.size()> rows{};
+        for (std::size_t position = 0; position < rows.size(); ++position) {
+            rows.at(position) = &kRawTdConstructors.at(position);
+        }
+        std::ranges::sort(rows, {}, &RawTdConstructorSpec::constructor_id);
+        return rows;
+    }();
     const auto* const row =
-        std::ranges::find(kRawTdConstructors, identifier, &RawTdConstructorSpec::constructor_id);
-    return row == kRawTdConstructors.end() ? nullptr : &*row;
+        std::ranges::lower_bound(index, identifier, {}, &RawTdConstructorSpec::constructor_id);
+    return row != index.end() && (*row)->constructor_id == identifier ? *row : nullptr;
 }
 
 const RawBodyValidatorDescriptor* body_validator_by_name(std::string_view name) {
@@ -1531,7 +1539,10 @@ ClassifiedResponse classify_response(const TypedFunction& function, core::TdRawO
                                  .digest = std::nullopt};
     }
     if (!canonicalized) {
-        return MalformedResponse{.response_type = std::string(response_constructor->name),
+        return MalformedResponse{.response_type =
+                                     response->get_id() == td::td_api::error::ID
+                                         ? std::nullopt
+                                         : std::optional<std::string>(response_constructor->name),
                                  .digest = std::nullopt};
     }
     if (response_constructor->result_type != expected_type) {

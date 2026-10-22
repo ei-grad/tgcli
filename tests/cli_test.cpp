@@ -2305,6 +2305,85 @@ TEST_CASE("only M1 logout and removal dry-runs suppress daemon autospawn",
     }
 }
 
+TEST_CASE("ordinary command output failures return an error", "[cli][output]") {
+    const IsolatedEnv environment;
+    const cli::StreamOutputWriter failing_output = [](std::string_view) {
+        return cli::StreamOutputStatus::FlushFailed;
+    };
+    daemon::Dispatcher dispatcher;
+    dispatcher.register_command(
+        "version", {daemon::Tier::Read, [](const proto::Request&, daemon::RequestSession& session) {
+                        session.result({{"version", "1.0.0"}});
+                    }});
+    cli::RunOptions options;
+    options.json = true;
+    options.no_daemon = true;
+    options.in_process_dispatcher = &dispatcher;
+    options.stream_output_writer = &failing_output;
+    const auto result = run_captured({"version"}, options, environment);
+    CHECK(result.exit_code == kGeneric);
+    CHECK(result.out.empty());
+    CHECK(json::parse(result.err)["error"]["details"]["reason"] == "stdout_flush_failed");
+}
+
+TEST_CASE("ordinary command timeout bounds daemon startup", "[cli][timeout][process]") {
+    const IsolatedEnv environment;
+    proto::Request request("main");
+    request.id = 1;
+    request.command = {"version"};
+    request.context.timeout_seconds = 0.05;
+    cli::RunOptions options;
+    options.json = true;
+    options.daemon_executable = "/bin/false";
+    options.restart_timeout = std::chrono::seconds(5);
+    const auto began = std::chrono::steady_clock::now();
+    const auto result = run_request_captured(request, options, environment);
+    CHECK(result.exit_code == kGeneric);
+    CHECK(result.out.empty());
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(2));
+}
+
+TEST_CASE("client rejects uncorrelated responses and out-of-contract exit codes",
+          "[cli][protocol]") {
+    for (const bool wrong_id : {true, false}) {
+        const IsolatedEnv environment;
+        prepare_account_layout();
+        std::string error;
+        const auto socket = paths::socket_path("main", paths::real_environment(), error);
+        REQUIRE(socket);
+        const auto endpoint = bind_private_endpoint(*socket, SOCK_STREAM, error);
+        REQUIRE(endpoint);
+        auto daemon = std::async(std::launch::async, [&] {
+            const int connected = net::accept_cloexec(endpoint->fd);
+            if (connected < 0) {
+                return false;
+            }
+            proto::FrameReader reader(connected);
+            std::string io_error;
+            bool valid = proto::write_frame(
+                connected, proto::Hello{kVersion, proto::kProtocolVersion}, io_error);
+            valid = valid && reader.read_line(io_error).has_value();
+            valid = valid && reader.read_line(io_error).has_value();
+            const proto::Frame response =
+                wrong_id
+                    ? proto::Frame{proto::Result{99, {{"version", "unrelated"}}}}
+                    : proto::Frame{proto::Error{1, "GENERIC", "invalid exit", json::object(), 99}};
+            valid = valid && proto::write_frame(connected, response, io_error);
+            ::close(connected);
+            return valid;
+        });
+        cli::RunOptions options;
+        options.json = true;
+        options.auto_spawn = false;
+        const auto result = run_captured({"version"}, options, environment);
+        CHECK(result.exit_code == kGeneric);
+        CHECK(result.out.empty());
+        CHECK(json::parse(result.err)["error"]["message"] == "unexpected response from daemon");
+        CHECK(daemon.get());
+        ::close(endpoint->fd);
+    }
+}
+
 TEST_CASE("invalid TGCLI_TEST_DC is a narrow process-level usage error", "[cli][process]") {
     const IsolatedEnv env;
     const std::string output_path = env.root() + "/invalid-test-dc.out";
@@ -4462,7 +4541,7 @@ TEST_CASE("M2 long-read CLI rejects normalization and grammar conflicts before r
                                               .chat_id = -1001,
                                               .sender_user_id = std::nullopt,
                                               .type = daemon::SearchType::Any,
-                                              .next_offset_message_id = 100,
+                                              .next_offset_message_id = 101,
                                               .next_offset = std::nullopt,
                                               .last_raw_message_id = 100,
                                               .last_raw_order = std::nullopt};
@@ -6245,6 +6324,27 @@ TEST_CASE("daemon restart joins a proofable owner that binds its endpoints late"
     const auto stopped = run_captured({"daemon", "stop"}, options, env);
     CHECK(stopped.exit_code == kOk);
     CHECK(starting_daemon.wait_for_exit(std::chrono::seconds(2)) == 0);
+}
+
+TEST_CASE("daemon status waits for a starting owner without replacement",
+          "[cli][daemon-control][process]") {
+    const IsolatedEnv environment;
+    ChildDaemonOptions fixture;
+    fixture.protocol_version = proto::kProtocolVersion;
+    fixture.binary_version = std::string(kVersion);
+    fixture.report_ready_before_endpoints = true;
+    fixture.startup_delay = std::chrono::milliseconds(100);
+    ChildProtocolDaemon daemon(fixture);
+    cli::RunOptions options;
+    options.json = true;
+    options.auto_spawn = false;
+    options.restart_timeout = std::chrono::seconds(3);
+    const auto result = run_captured({"daemon", "status"}, options, environment);
+    REQUIRE(result.exit_code == kOk);
+    CHECK(json::parse(result.out)["pid"] == daemon.pid());
+    CHECK(daemon.running());
+    REQUIRE(run_captured({"daemon", "stop"}, options, environment).exit_code == kOk);
+    CHECK(daemon.wait_for_exit(std::chrono::seconds(2)) == 0);
 }
 
 TEST_CASE("concurrent daemon restarts converge on one replacement owner",

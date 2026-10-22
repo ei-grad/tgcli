@@ -3078,6 +3078,60 @@ AccountAuditInspection contradiction(const ScanState& state, std::string_view ac
 
 } // namespace
 
+struct MixedAccountAuditRecordAdapter::Impl {
+    explicit Impl(std::string account_value)
+        : account(account_value), legacy(std::move(account_value)) {}
+    std::string account;
+    ScanState state;
+    LogoutAuditRecordAdapter legacy;
+};
+
+MixedAccountAuditRecordAdapter::MixedAccountAuditRecordAdapter(std::string account)
+    : impl_(std::make_unique<Impl>(std::move(account))) {}
+MixedAccountAuditRecordAdapter::~MixedAccountAuditRecordAdapter() = default;
+
+bool MixedAccountAuditRecordAdapter::consume(const json& record, bool invocation_previously_seen,
+                                             LogoutAuditFailure& failure,
+                                             std::uint64_t audit_generation) {
+    const auto& open_group = impl_->state.open;
+    if (!record.is_object() || !record.contains("schema_version") ||
+        !record["schema_version"].is_number_integer() || !record.contains("account") ||
+        record["account"] != impl_->account ||
+        (open_group && open_group->audit_generation != audit_generation)) {
+        failure.reason = "path_invalid";
+        return false;
+    }
+    if (record["schema_version"] == 1 && !impl_->state.open) {
+        return impl_->legacy.consume(record, invocation_previously_seen, failure);
+    }
+    if (record["schema_version"] != 2 || impl_->legacy.has_incomplete() ||
+        (record.contains("phase") && record["phase"] == "intent" && invocation_previously_seen)) {
+        failure.reason = "path_invalid";
+        return false;
+    }
+    std::string error;
+    if (!consume_v2(record, impl_->state, error, audit_generation)) {
+        failure.reason = "path_invalid";
+        return false;
+    }
+    return true;
+}
+
+LogoutAuditInspection MixedAccountAuditRecordAdapter::finish() {
+    auto result = impl_->legacy.finish();
+    result.has_open_account_write = impl_->state.open.has_value();
+    return result;
+}
+
+bool parse_mixed_account_audit_record(std::string_view bytes, json& record) {
+    const auto parsed = parse_audit_json(bytes, {}, {});
+    if (!parsed.valid || parsed.duplicate_key) {
+        return false;
+    }
+    record = parsed.document;
+    return true;
+}
+
 struct AccountAuditHoldPermitState {
     struct HoldRecord {
         std::uint64_t hold_id = 0;
@@ -3272,6 +3326,28 @@ AccountAuditSpoolCleanupCallResult cleanup_spool_file_with_hold(
     return AccountAuditSpoolHoldAccess::cleanup(std::move(hold), guard, control, hooks);
 }
 
+namespace {
+
+bool spool_cleanup_interrupted(const AccountAuditSpoolCleanupCallResult& cleanup,
+                               AccountAuditFailure& failure) {
+    const auto* error = std::get_if<FileSpoolError>(&cleanup);
+    if (error == nullptr) {
+        return false;
+    }
+    switch (error->kind) {
+    case FileSpoolErrorKind::TimedOut:
+        failure.interruption = AccountAuditFailure::Interruption::Deadline;
+        return true;
+    case FileSpoolErrorKind::Cancelled:
+        failure.interruption = AccountAuditFailure::Interruption::Cancelled;
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
 AccountAuditAppendPermit::AccountAuditAppendPermit() = default;
 AccountAuditAppendPermit::AccountAuditAppendPermit(std::unique_ptr<Impl> implementation)
     : implementation_(std::move(implementation)) {}
@@ -3293,12 +3369,72 @@ std::vector<AccountAuditSpoolHold> AccountAuditAppendPermit::issue_spool_holds()
     implementation_->holds_issued = true;
     result.reserve(implementation_->holds.size());
     for (const auto& hold : implementation_->holds) {
+        if (hold.released) {
+            continue;
+        }
         result.push_back(AccountAuditSpoolHold(
             implementation_->permit_id, hold.hold_id, implementation_->state_directory,
             implementation_->account, implementation_->expected_uid, implementation_->coordinator,
             hold.seed.audit_generation, hold.seed.invocation_id, hold.seed.spool));
     }
     return result;
+}
+
+bool AccountAuditAppendPermit::release_absent_spool_holds(
+    const AccountAuditCoordinator::Guard& guard, AccountAuditFailure& failure,
+    const std::shared_ptr<const testing::FileSpoolHooks>& hooks) {
+    if (!valid() || guard.owner_ != implementation_->coordinator) {
+        failure = {AccountAuditDurabilityReason::Contradiction, "invalid spool permit epoch"};
+        return false;
+    }
+    if (implementation_->holds.empty()) {
+        return true;
+    }
+    const Descriptor directory(::open(implementation_->state_directory.c_str(),
+                                      O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
+    if (directory.get() < 0 ||
+        !valid_directory_metadata(directory.get(), implementation_->expected_uid, failure)) {
+        failure.reason = AccountAuditDurabilityReason::OpenFailed;
+        return false;
+    }
+    const Descriptor spool(
+        ::openat(directory.get(), "spool", O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
+    if (spool.get() < 0 && errno != ENOENT) {
+        failure.reason = AccountAuditDurabilityReason::OpenFailed;
+        return false;
+    }
+    if (spool.get() >= 0 &&
+        !valid_directory_metadata(spool.get(), implementation_->expected_uid, failure)) {
+        return false;
+    }
+    for (const auto& record : implementation_->holds) {
+        if (record.released) {
+            continue;
+        }
+        struct stat metadata {};
+        if (spool.get() >= 0 && ::fstatat(spool.get(), record.seed.invocation_id.c_str(), &metadata,
+                                          AT_SYMLINK_NOFOLLOW) == 0) {
+            continue;
+        }
+        if (spool.get() >= 0 && errno != ENOENT) {
+            failure.reason = AccountAuditDurabilityReason::ReadFailed;
+            return false;
+        }
+        AccountAuditSpoolHold hold(
+            implementation_->permit_id, record.hold_id, implementation_->state_directory,
+            implementation_->account, implementation_->expected_uid, implementation_->coordinator,
+            record.seed.audit_generation, record.seed.invocation_id, record.seed.spool);
+        auto cleanup = cleanup_spool_file_with_hold(std::move(hold), guard, {}, hooks);
+        if (spool_cleanup_interrupted(cleanup, failure)) {
+            return false;
+        }
+        auto* receipt = std::get_if<AccountAuditSpoolReleaseReceipt>(&cleanup);
+        if (receipt == nullptr || !release_spool_hold(std::move(*receipt), guard, failure)) {
+            failure.reason = AccountAuditDurabilityReason::SyncFailed;
+            return false;
+        }
+    }
+    return true;
 }
 
 bool AccountAuditAppendPermit::release_spool_hold(AccountAuditSpoolReleaseReceipt receipt,
@@ -4153,7 +4289,8 @@ AccountAuditLog::inspect_unfinalized( // NOLINT(readability-function-cognitive-c
                                                                                     : nullptr)) {
                         return contradiction(state, account_, audit_path_, std::move(record_error));
                     }
-                } else if (state.positive_v2) {
+                } else if (state.positive_v2 && (!one_integer_version || parsed.duplicate_key ||
+                                                 document["schema_version"] != 1 || state.open)) {
                     return contradiction(state, account_, audit_path_,
                                          "unsupported or malformed version after v2 recognition");
                 } else if (one_integer_version && !parsed.duplicate_key &&

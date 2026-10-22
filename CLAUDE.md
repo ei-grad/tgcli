@@ -35,8 +35,9 @@ authoritative implementation status and roadmap (work milestones top-down).
   escaping source-root/catalog/schema components before reading them. M7 embeds exact
   catalog/schema bytes as the runtime schema-discovery authority while release
   packages ship and byte-verify the same referenced set. The `schema` introspection
-  meta-command is the sole explicit result-manifest exception and is not recursively
-  cataloged; it does not permit a free-form result schema for ordinary commands.
+  meta-command and static `completion` shell output are explicit result-manifest
+  exceptions. `schema` is not recursively cataloged; neither exception permits a
+  free-form result schema for ordinary commands.
   Ordinary schema validity is necessary. The three uncataloged mixed audit
   persistence schemas additionally carry one exact documentation-only marker
   applying only to schema version 2 and naming their frozen filename-owned
@@ -68,7 +69,8 @@ authoritative implementation status and roadmap (work milestones top-down).
   (core/ and individual command .cpp files) — never in public headers or
   client-side code (cli, output, prompts).
 - No bespoke message store: tdlib's database is the cache. tgcli's own
-  persistent state is limited to the audit log, the idempotency store,
+  persistent state is limited to mixed-version `audit.log`, the separate
+  hash-only raw recovery log `raw-audit-v3.jsonl`, the idempotency store,
   removal tombstones, the private crash-recoverable outbound attachment
   spool from DESIGN.md §4.5.12, config.toml (which `login` updates with app
   credentials), and rotated logs. The spool is temporary send staging and

@@ -15,6 +15,11 @@ struct TdRawTransferEvidence {
     bool transfer_consumed = false;
 };
 
+TdValue make_production_auth_function_for_test(TdAuthRequest request);
+TdValue make_production_tdlib_parameters_for_test(TdlibParameters parameters);
+TdRawTransferEvidence
+production_auth_function_transfer_for_test(TdValue& function, bool consume,
+                                           const secure::WipeObserver& observer);
 TdRawTransferEvidence production_consume_raw_function_for_test(TdValue& function);
 bool production_reject_raw_function_transfer_for_test(TdValue& function);
 bool production_retired_raw_response_wipes_for_test(TdRawObjectPtr response,

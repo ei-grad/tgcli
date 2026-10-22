@@ -221,7 +221,7 @@ class CiPortabilityContractTest(unittest.TestCase):
         self.assertNotIn("-v4", ci)
         self.assertNotIn("-v4", test_dc)
 
-    def test_offline_musl_excludes_only_host_proven_zsh_behavior(self) -> None:
+    def test_offline_musl_runs_command_asset_tests_on_the_host(self) -> None:
         cmake = (REPOSITORY / "tests/CMakeLists.txt").read_text(encoding="utf-8")
         recipe = (REPOSITORY / "scripts/release/build-linux-musl.sh").read_text(
             encoding="utf-8"
@@ -231,9 +231,8 @@ class CiPortabilityContractTest(unittest.TestCase):
         )
         self.assertIn("NAME command-registry-completion-zsh", cmake)
         self.assertIn("NAME command-registry-completion-runtime", cmake)
-        exclusion = "--exclude-regex '^command-registry-completion-zsh$'"
-        self.assertEqual(recipe.count(exclusion), 1)
-        self.assertEqual(recipe.count("--exclude-regex"), 1)
+        self.assertIn("-DTGCLI_COMMAND_ASSET_TESTS=OFF", recipe)
+        self.assertNotIn("--exclude-regex", recipe)
         self.assertIn('"${RELEASE_TEST_COMMAND[@]}"', recipe)
         self.assertIn("sys.argv[2:]", recipe)
         identity = workflow.index("- name: Verify the release source identity")
@@ -252,6 +251,12 @@ class CiPortabilityContractTest(unittest.TestCase):
         behavior_block = workflow[behavior:offline]
         self.assertIn('test "$(git rev-parse HEAD)" = "$SOURCE_SHA"', behavior_block)
         self.assertIn("node tests/verify_command_assets.mjs zsh", behavior_block)
+        self.assertIn("node tests/verify_command_assets.mjs bash", behavior_block)
+        self.assertIn("node tests/verify_command_assets.mjs static", behavior_block)
+        self.assertIn(
+            "node tests/verify_command_assets.mjs runtime build/release-static/tgcli",
+            workflow[offline:],
+        )
 
     def test_tdlib_prefix_provenance_names_the_normalization_contract(self) -> None:
         build = (REPOSITORY / "scripts/build-tdlib.sh").read_text(encoding="utf-8")

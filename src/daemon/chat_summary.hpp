@@ -26,8 +26,8 @@ struct ChatSummary {
     bool operator==(const ChatSummary&) const = default;
 };
 
-std::optional<ChatSummary> materialize_chat_summary(const core::TdChat& chat,
-                                                    ChatIdentity identity);
+std::optional<ChatSummary> materialize_chat_summary(const core::TdChat& chat, ChatIdentity identity,
+                                                    bool include_last_message = true);
 nlohmann::json chat_summary_json(const ChatSummary& summary);
 
 } // namespace tgcli::daemon

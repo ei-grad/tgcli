@@ -71,6 +71,10 @@ class M7FoundationAssetTest(unittest.TestCase):
             "details": {"operation": "chat_members", "reason": "source_changed"},
         }
 
+    @unittest.skipIf(
+        os.environ.get("TGCLI_RELEASE_ARCHIVE_MODE") == "1",
+        "Node generator determinism runs on the release host",
+    )
     def test_generator_is_byte_deterministic(self) -> None:
         selected = {
             SCHEMAS / "error-manifest.json",

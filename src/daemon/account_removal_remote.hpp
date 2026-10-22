@@ -34,6 +34,8 @@ class TdAccountRemovalRemote final : public AccountRemovalRemote {
                         bool send_checkpointed, RequestSession& session,
                         const RemovalCheckpoint& checkpoint) override;
     [[nodiscard]] std::optional<RemovalOperationError> quiesce(RequestSession& session) override;
+    [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>>
+    authorization_identity() const override;
 
   private:
     core::TdClient& client_;

@@ -9,6 +9,7 @@
     "account_local": ["--json", "--verbose", "-v", "--no-color"],
     "auth": ["--account", "--json", "--timeout", "--verbose", "-v", "--no-daemon", "--no-color"],
     "completion_local": ["--verbose", "-v", "--no-daemon", "--no-color"],
+    "daemon": ["--account", "--json", "--timeout", "--verbose", "-v", "--no-color"],
     "destructive": ["--account", "--json", "--allow-write", "--dry-run", "--yes", "--timeout", "--idempotency-key", "--verbose", "-v", "--no-daemon", "--no-color"],
     "destructive_unkeyed": ["--account", "--json", "--allow-write", "--dry-run", "--yes", "--timeout", "--verbose", "-v", "--no-daemon", "--no-color"],
     "meta": ["--json", "--verbose", "-v", "--no-daemon", "--no-color"],
@@ -25,7 +26,7 @@
       "children": [
         {"name": "add", "activation": "active", "option_set": "account_local", "options": [], "positionals": ["name"]},
         {"name": "list", "activation": "active", "option_set": "account_local", "options": [], "positionals": []},
-        {"name": "remove", "activation": "active", "option_set": "account_local", "options": ["--keep-session", "--reassign-default", "--yes"], "positionals": ["name"]},
+        {"name": "remove", "activation": "active", "option_set": "destructive_unkeyed", "options": ["--keep-session", "--reassign-default"], "positionals": ["name"]},
         {"name": "show", "activation": "active", "option_set": "account_local", "options": [], "positionals": ["name"]},
         {"name": "use", "activation": "active", "option_set": "account_local", "options": [], "positionals": ["name"]}
       ]
@@ -75,13 +76,13 @@
       "name": "daemon",
       "activation": "active",
       "children": [
-        {"name": "restart", "activation": "active", "option_set": "account_local", "options": [], "positionals": []},
-        {"name": "run", "activation": "active", "option_set": "account_local", "options": [], "positionals": []},
-        {"name": "status", "activation": "active", "option_set": "account_local", "options": [], "positionals": []},
-        {"name": "stop", "activation": "active", "option_set": "account_local", "options": [], "positionals": []}
+        {"name": "restart", "activation": "active", "option_set": "daemon", "options": [], "positionals": []},
+        {"name": "run", "activation": "active", "option_set": "daemon", "options": [], "positionals": []},
+        {"name": "status", "activation": "active", "option_set": "daemon", "options": [], "positionals": []},
+        {"name": "stop", "activation": "active", "option_set": "daemon", "options": [], "positionals": []}
       ]
     },
-    {"name": "doctor", "activation": "active", "option_set": "meta", "options": [], "positionals": []},
+    {"name": "doctor", "activation": "active", "option_set": "read", "options": [], "positionals": []},
     {"name": "download", "activation": "active", "option_set": "read", "options": ["-O"], "positionals": ["chat", "msg-id"]},
     {"name": "fetch", "activation": "active", "option_set": "read", "options": ["--limit", "--all", "--since"], "positionals": ["chat"]},
     {
@@ -108,7 +109,7 @@
       "children": [
         {"name": "delete", "activation": "active", "option_set": "destructive", "options": ["--for-all"], "positionals": ["chat", "id..."]},
         {"name": "edit", "activation": "active", "option_set": "write", "options": [], "positionals": ["chat", "id", "TEXT|-"]},
-        {"name": "forward", "activation": "active", "option_set": "write", "options": ["--drop-author"], "positionals": ["arg..."]},
+        {"name": "forward", "activation": "active", "option_set": "write", "options": ["--drop-author"], "positionals": ["from", "id...", "to"]},
         {"name": "get", "activation": "active", "option_set": "read", "options": [], "positionals": ["chat", "id..."]},
         {"name": "link", "activation": "active", "option_set": "read", "options": [], "positionals": ["chat", "id"]},
         {"name": "pin", "activation": "active", "option_set": "write", "options": [], "positionals": ["chat", "id"]},

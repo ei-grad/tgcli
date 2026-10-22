@@ -17,7 +17,6 @@ readonly -a RELEASE_TEST_COMMAND=(
     ctest
     --test-dir app
     --output-on-failure
-    --exclude-regex '^command-registry-completion-zsh$'
 )
 readonly INPUT_DIRECTORY="${TGCLI_RELEASE_INPUTS_DIR:-$REPO_ROOT/build/release-inputs}"
 readonly OUTPUT_DIRECTORY="${TGCLI_RELEASE_OUTPUT_DIR:-$REPO_ROOT/build/release-static}"
@@ -386,7 +385,8 @@ build_release() {
         -DCMAKE_PREFIX_PATH="$TARGET_PREFIX" \
         -DCMAKE_C_FLAGS="$common_flags" \
         -DCMAKE_CXX_FLAGS="$common_flags" \
-        -DCMAKE_EXE_LINKER_FLAGS="-static -Wl,--build-id=none -Wl,-Map,tgcli.link.map" \
+        -DCMAKE_EXE_LINKER_FLAGS="-static -Wl,--build-id=none" \
+        -DTGCLI_LINK_MAP="$WORK_DIRECTORY/app/tgcli.link.map" \
         -DCMAKE_SHARED_LINKER_FLAGS="-static -Wl,--build-id=none" \
         -DBUILD_SHARED_LIBS=OFF \
         -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
@@ -401,14 +401,15 @@ build_release() {
         -DOPENSSL_ROOT_DIR="$TARGET_PREFIX" \
         -DOPENSSL_USE_STATIC_LIBS=TRUE \
         -DTGCLI_BUILD_TESTS=ON \
+        -DTGCLI_COMMAND_ASSET_TESTS=OFF \
         -DTGCLI_RELEASE_ARCHIVE_MODE=ON \
         -DZLIB_ROOT="$TARGET_PREFIX" \
         -DZLIB_USE_STATIC_LIBS=TRUE
     cmake --build "$WORK_DIRECTORY/app" \
-        --target tgcli_unit_tests \
         --parallel "$jobs"
     if ! (
         cd "$WORK_DIRECTORY"
+        export TGCLI_RELEASE_ARCHIVE_MODE=1
         "${RELEASE_TEST_COMMAND[@]}"
     ) >"$WORK_DIRECTORY/ctest.log" 2>&1; then
         sed -n '1,240p' "$WORK_DIRECTORY/ctest.log" >&2

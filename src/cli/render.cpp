@@ -9,6 +9,11 @@ namespace tgcli::cli {
 
 namespace {
 
+std::string terminal_text(std::string_view value) {
+    const auto quoted = nlohmann::json(value).dump();
+    return quoted.substr(1, quoted.size() - 2);
+}
+
 std::string render_version(const nlohmann::json& data) {
     const auto commit = data.value("commit", std::string{});
     return fmt::format("tgcli {} ({}protocol {}, tdlib {})\n",
@@ -145,15 +150,15 @@ std::string render_user(const nlohmann::json& data) {
         if (!usernames.empty()) {
             usernames += ", ";
         }
-        usernames += username.get<std::string>();
+        usernames += terminal_text(username.get_ref<const std::string&>());
     }
-    return fmt::format("id: {}\nname: {} {}\nusernames: {}\nphone number: {}\nbot: {}\n"
-                       "premium: {}\n",
-                       data.value("id", std::int64_t{0}), data.value("first_name", std::string{}),
-                       data.value("last_name", std::string{}), usernames,
-                       data.value("phone_number", std::string{}),
-                       yes_no(data.value("is_bot", false)),
-                       yes_no(data.value("is_premium", false)));
+    return fmt::format(
+        "id: {}\nname: {} {}\nusernames: {}\nphone number: {}\nbot: {}\n"
+        "premium: {}\n",
+        data.value("id", std::int64_t{0}), terminal_text(data.value("first_name", std::string{})),
+        terminal_text(data.value("last_name", std::string{})), usernames,
+        data.value("phone_number", std::string{}), yes_no(data.value("is_bot", false)),
+        yes_no(data.value("is_premium", false)));
 }
 
 std::string render_login(const nlohmann::json& data) {
@@ -377,7 +382,7 @@ std::string render_resolve(const nlohmann::json& data) {
         if (!usernames.empty()) {
             usernames += ", ";
         }
-        usernames += username.get<std::string>();
+        usernames += terminal_text(username.get_ref<const std::string&>());
     }
     const std::string message_id =
         data.at("message_id").is_null() ? "null" : data.at("message_id").dump();

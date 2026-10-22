@@ -8,13 +8,17 @@ import { fileURLToPath } from "node:url";
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const generator = path.join(repository, "scripts", "generate_command_assets.mjs");
 const mode = process.argv[2] ?? "all";
+if (mode === "zsh" && spawnSync("zsh", ["--version"]).error?.code === "ENOENT") {
+  process.stderr.write("SKIP: zsh completion behavior requires zsh\n");
+  process.exit(77);
+}
 if (!["all", "static", "bash", "zsh", "runtime"].includes(mode)) {
   throw new Error(`unknown command asset verification mode: ${mode}`);
 }
 const run = (command, args) => {
   const result = spawnSync(command, args, { cwd: repository, encoding: "utf8" });
   if (result.status !== 0) {
-    throw new Error(`${command} failed: ${result.stderr}`);
+    throw new Error(`${command} failed: ${result.error?.message ?? result.stderr}`);
   }
   return result.stdout;
 };

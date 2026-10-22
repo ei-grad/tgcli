@@ -5,6 +5,7 @@
 #include "daemon/config_runtime.hpp"
 #include "daemon/dispatch.hpp"
 #include "daemon/idempotency_reconciliation.hpp"
+#include "daemon/logout_commands.hpp"
 #include "daemon/m6_model.hpp"
 #include "daemon/request_fingerprint.hpp"
 #include "daemon/request_session.hpp"
@@ -88,6 +89,15 @@ class WriteTree final {
 
     [[nodiscard]] std::string store_path() const {
         return account_state() + "/idempotency.db";
+    }
+
+    [[nodiscard]] paths::Environment environment() const {
+        paths::Environment result;
+        result.home = root_;
+        result.xdg_config_home = root_ + "/config";
+        result.xdg_state_home = root_ + "/state";
+        result.uid = ::getuid();
+        return result;
     }
 
     [[nodiscard]] std::string source_path(std::string_view name = "attachment.bin") const {
@@ -343,6 +353,7 @@ class FakeWrites final {
     }
 
     ~FakeWrites() {
+        logout_.reset();
         coordinator_.reset();
         client_.reset();
         foundation_.reset();
@@ -356,7 +367,8 @@ class FakeWrites final {
 
     std::future<Outcome>
     dispatch(const proto::Request& request,
-             std::shared_ptr<daemon::RequestSession>* exposed_session = nullptr) {
+             std::shared_ptr<daemon::RequestSession>* exposed_session = nullptr,
+             daemon::CallbackSink::ChallengeFn on_challenge = {}) {
         std::string error;
         auto frozen = proto::admit_request_source(request, error);
         INFO(error);
@@ -376,7 +388,8 @@ class FakeWrites final {
                                         {"details", std::move(details)}}}};
                 outcome->exit_code = exit_code;
                 ++outcome->terminal_count;
-            });
+            },
+            std::move(on_challenge));
         auto session = std::make_shared<daemon::RequestSession>(
             std::move(*frozen), sink, 0, daemon::RequestSession::NonceGenerator{},
             daemon::ActivityTracker::Token{}, admitted_, std::nullopt,
@@ -582,6 +595,41 @@ class FakeWrites final {
 
     [[nodiscard]] const std::shared_ptr<daemon::IdempotencyFoundation>& foundation() const {
         return foundation_;
+    }
+
+    void enable_logout_preflight() {
+        logout_ = std::make_unique<daemon::LogoutCoordinator>(
+            *client_, config_, tree_.environment(), "main", tree_.config_path(),
+            std::function<void()>{}, std::shared_ptr<const daemon::testing::LogoutHooks>{},
+            foundation_->coordinator());
+        daemon::register_logout_command(dispatcher_, *logout_);
+        dispatcher_.register_command("fetch",
+                                     {daemon::Tier::Read,
+                                      [](const proto::Request&, daemon::RequestSession& session) {
+                                          session.result({{"unexpected", true}});
+                                      },
+                                      false, std::nullopt, DeadlineDefault::Unlimited});
+        dispatcher_.set_request_preflight(
+            [this](const std::string&, daemon::RequestSession& session) {
+                return logout_->preflight(session);
+            });
+    }
+
+    void settle_logout_bootstrap() {
+        REQUIRE(runtime_->wait_for_clients(2));
+        const auto replacement = runtime_->clients().back();
+        runtime_->push_response(replacement, 1, {},
+                                core::AuthStateData{core::AuthState::WaitPhoneNumber});
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto current = client_->auth_state();
+            if (current && current->client_generation == replacement.client_generation &&
+                current->data.state == core::AuthState::WaitPhoneNumber) {
+                return;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        FAIL("replacement client did not publish its initial authentication state");
     }
 
     void file_spool_hooks(std::shared_ptr<const daemon::testing::FileSpoolHooks> hooks) {
@@ -795,6 +843,7 @@ class FakeWrites final {
     std::unique_ptr<core::TdClient> client_;
     std::shared_ptr<daemon::testing::WriteCoordinatorHooks> coordinator_hooks_;
     std::unique_ptr<daemon::WriteCoordinator> coordinator_;
+    std::unique_ptr<daemon::LogoutCoordinator> logout_;
     daemon::Dispatcher dispatcher_;
     std::shared_ptr<const daemon::AdmittedAccountConfig> admitted_;
     std::size_t sent_count_ = 1;
@@ -1986,6 +2035,131 @@ TEST_CASE("public send dry-run plans through the read boundary without durable w
     CHECK_FALSE(std::filesystem::exists(fake.tree().audit_path()));
     CHECK_FALSE(std::filesystem::exists(fake.tree().store_path()));
     CHECK_THAT(*outcome.result, tgcli::test::matches_json_schema("send.result.schema.json"));
+}
+
+TEST_CASE("M3 dispatch rejects a replacement authorization principal",
+          "[write-command][principal][regression][fake-boundary]") {
+    for (const bool direct : {false, true}) {
+        CAPTURE(direct);
+        FakeWrites fake;
+        fake.advance_authorization_before_principal_cas(true);
+        auto request =
+            direct ? chat_target_request("archive") : send_request("hello", false, std::nullopt);
+        auto pending = fake.dispatch(request);
+        resolve_basic(fake);
+        const auto outcome = pending.get();
+        REQUIRE(outcome.error);
+        CHECK((*outcome.error)["error"]["code"] == "NOT_AUTHED");
+        CHECK(fake.count(core::TdFunctionKind::SendMessage) == 0);
+        CHECK(fake.count(core::TdFunctionKind::AddChatToList) == 0);
+        auto guard = fake.foundation()->acquire_epoch();
+        CHECK(fake.foundation()->audit().inspect(guard).status ==
+              daemon::AccountAuditInspectionStatus::Clean);
+    }
+}
+
+TEST_CASE("logout waits for an active write before appending a legacy group",
+          "[write-command][logout][audit][concurrency][regression][fake-boundary]") {
+    FakeWrites fake;
+    fake.enable_logout_preflight();
+    auto send = fake.dispatch(send_request("hello", false, std::nullopt));
+    resolve_basic(fake);
+    const auto send_id = fake.observe_query(core::TdFunctionKind::SendMessage);
+    auto request = send_request();
+    request.id = 51;
+    request.command = {"logout"};
+    request.args = json::object();
+    request.context.idempotency_key.reset();
+    request.context.yes = true;
+    auto logout = fake.dispatch(request);
+    CHECK(logout.wait_for(50ms) == std::future_status::timeout);
+    CHECK(fake.count(core::TdFunctionKind::LogOut) == 0);
+    CHECK(read_bytes(fake.tree().audit_path()).find("\"schema_version\":1") == std::string::npos);
+    fake.push_response(send_id, stable_message());
+    REQUIRE(send.get().result);
+    fake.respond(core::TdFunctionKind::LogOut, core::TdOk{});
+    fake.push_authorization(core::AuthStateData{core::AuthState::LoggingOut});
+    fake.push_authorization(core::AuthStateData{core::AuthState::Closed});
+    const auto outcome = logout.get();
+    REQUIRE(outcome.result);
+    CHECK((*outcome.result)["logged_out"] == true);
+    fake.settle_logout_bootstrap();
+    auto guard = fake.foundation()->acquire_epoch();
+    CHECK(fake.foundation()->audit().inspect(guard).status ==
+          daemon::AccountAuditInspectionStatus::Clean);
+}
+
+TEST_CASE("logout refuses a crash-left account write before any legacy intent",
+          "[write-command][logout][audit][crash][regression][fake-boundary]") {
+    FakeWrites fake;
+    fake.enable_logout_preflight();
+    std::shared_ptr<daemon::RequestSession> session;
+    auto send = fake.dispatch(send_request("hello", false, std::nullopt), &session);
+    resolve_basic(fake);
+    fake.observe(core::TdFunctionKind::SendMessage);
+    session->disconnect();
+    CHECK(send.get().terminal_count == 0);
+    auto request = send_request();
+    request.id = 52;
+    request.command = {"logout"};
+    request.args = json::object();
+    request.context.idempotency_key.reset();
+    request.context.yes = true;
+    const auto outcome = fake.dispatch(request).get();
+    REQUIRE(outcome.error);
+    CHECK((*outcome.error)["error"]["code"] == "AUDIT_UNAVAILABLE");
+    CHECK(fake.count(core::TdFunctionKind::LogOut) == 0);
+    CHECK(read_bytes(fake.tree().audit_path()).find("\"schema_version\":1") == std::string::npos);
+}
+
+TEST_CASE("fetch queued behind a write epoch preserves logout recovery deadline semantics",
+          "[write-command][logout][fetch][deadline][regression][fake-boundary]") {
+    FakeWrites fake;
+    fake.enable_logout_preflight();
+    auto guard = fake.foundation()->acquire_epoch();
+    auto request = send_request();
+    request.id = 53;
+    request.command = {"fetch"};
+    request.args = json::object();
+    request.context.idempotency_key.reset();
+    request.context.timeout_seconds = 0.02;
+    const auto outcome = fake.dispatch(request).get();
+    REQUIRE(outcome.error);
+    CHECK((*outcome.error)["error"]["code"] == "AUDIT_INCOMPLETE");
+    CHECK((*outcome.error)["error"]["details"]["mutation_state"] == "none");
+    CHECK((*outcome.error)["error"]["details"]["completed_stages"] == json::array());
+    CHECK(outcome.terminal_count == 1);
+    CHECK(fake.count(core::TdFunctionKind::LogOut) == 0);
+}
+
+TEST_CASE("destructive chat confirmations escape Telegram title controls",
+          "[write-command][confirmation][security][regression][fake-boundary]") {
+    FakeWrites fake;
+    auto request = chat_target_request("leave");
+    request.context.tty = true;
+    std::string prompt;
+    auto pending =
+        fake.dispatch(request, nullptr, [&prompt](json challenge) -> std::optional<json> {
+            prompt = challenge["prompt"].get<std::string>();
+            return json{{"nonce", challenge["nonce"]},
+                        {"sequence", challenge["sequence"]},
+                        {"client_generation", challenge["client_generation"]},
+                        {"auth_sequence", challenge["auth_sequence"]},
+                        {"value", false}};
+        });
+    bind_principal(fake);
+    auto chat = basic_chat();
+    chat.title = "Project\x1b[2J\r\n\xC2\x9B";
+    fake.respond(core::TdFunctionKind::GetChat, std::move(chat));
+    const auto outcome = pending.get();
+    REQUIRE(outcome.error);
+    CHECK((*outcome.error)["error"]["code"] == "CONFIRMATION_REQUIRED");
+    CHECK(prompt.find('\x1b') == std::string::npos);
+    CHECK(prompt.find('\r') == std::string::npos);
+    CHECK(prompt.find('\n') == std::string::npos);
+    CHECK(prompt.find("\\u001b") != std::string::npos);
+    CHECK(prompt.find("\\u009b") != std::string::npos);
+    CHECK(fake.count(core::TdFunctionKind::LeaveChat) == 0);
 }
 
 TEST_CASE("public send authority is frozen while dry-run remains read-only",
@@ -4120,6 +4294,11 @@ TEST_CASE("M6 contact mutations use the shared audited direct-write kernel",
         FakeWrites fake;
         auto request = contact_mutation_request("add");
         request.context.idempotency_key = "contact-replay";
+        std::string wire_error;
+        auto frame = proto::parse(proto::serialize(request), wire_error);
+        INFO(wire_error);
+        REQUIRE(frame);
+        request = std::get<proto::Request>(std::move(*frame));
         auto first = fake.m6_mutation(proto::M6Operation::ContactAdd, request);
         bind_principal(fake);
         fake.respond(core::TdFunctionKind::GetUser, peer(core::TdUserPresence::Online));
@@ -4648,6 +4827,7 @@ TEST_CASE("M6 photo administration and destructive operations preserve durable t
         fake.tree().write_source(jpeg, "avatar.JPEG");
         auto request = chat_admin_request("set-photo");
         request.args = {{"chat", "-1001"}, {"path", fake.tree().source_path("avatar.JPEG")}};
+        request.context.idempotency_key = "photo-replay";
         auto pending = fake.m6_mutation(proto::M6Operation::ChatSetPhoto, request);
         bind_principal(fake);
         fake.respond(core::TdFunctionKind::GetChat, basic_chat());
@@ -4667,6 +4847,13 @@ TEST_CASE("M6 photo administration and destructive operations preserve durable t
         CHECK((*outcome.result)["photo"] == "set");
         const auto spool_root = fake.tree().account_state() + "/spool";
         CHECK((!std::filesystem::exists(spool_root) || std::filesystem::is_empty(spool_root)));
+        auto replaced = jpeg;
+        replaced[2] = 'y';
+        fake.tree().write_source(replaced, "avatar.JPEG");
+        auto replay = fake.m6_mutation(proto::M6Operation::ChatSetPhoto, request);
+        bind_principal(fake);
+        CHECK(replay.get().result == outcome.result);
+        CHECK(fake.count(core::TdFunctionKind::SetChatPhoto) == 1);
     }
 
     SECTION("set-photo principal replacement after pass one creates no intent or spool") {

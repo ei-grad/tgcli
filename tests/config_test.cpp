@@ -664,6 +664,21 @@ TEST_CASE("first config-directory creation synchronizes its canonical parent", "
     CHECK_FALSE(std::filesystem::exists(temp.file()));
 }
 
+TEST_CASE("first account creation creates missing XDG ancestors", "[config]") {
+    const TempConfig temporary;
+    REQUIRE(::chmod(temporary.root().c_str(), 0755) == 0);
+    const auto filename = temporary.root() / "fresh" / "config" / "tgcli" / "config.toml";
+    const Store store(filename.string());
+    const auto before = store.load();
+    REQUIRE(before);
+    const auto created = store.add_account(before.snapshot->identity, "main");
+    REQUIRE(created.status == MutationStatus::Applied);
+    CHECK(created.snapshot->accounts.contains("main"));
+    struct stat root_status {};
+    REQUIRE(::stat(temporary.root().c_str(), &root_status) == 0);
+    CHECK((root_status.st_mode & 0777) == 0755);
+}
+
 TEST_CASE("first-run rollback recovery recognizes a restored missing config", "[config]") {
     const TempConfig temp(false);
     const Store reader(temp.file());

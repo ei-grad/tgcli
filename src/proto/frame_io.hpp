@@ -34,6 +34,8 @@ class FrameReader {
 
     int fd_;
     std::string buffer_;
+    std::size_t consumed_ = 0;
+    std::size_t scanned_ = 0;
     bool eof_ = false;
     secure::WipeObserver wipe_observer_;
 };

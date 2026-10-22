@@ -1621,7 +1621,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn(".stderr", upload)
         self.assertNotIn("tgcli-test-dc-fixtures", upload)
         smoke = workflow.split(
-            "name: Run M1 authentication and M2 chats smoke", maxsplit=1
+            "name: Run supported M1-M6 Telegram test-DC flows", maxsplit=1
         )[1]
         self.assertNotIn("TGCLI_TEST_DC_PASSWORD:", smoke)
         self.assertNotIn("TGCLI_TEST_DC_BOT_TOKEN:", smoke)

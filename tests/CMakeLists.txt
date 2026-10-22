@@ -1,5 +1,31 @@
 include(Catch)
 
+function(tgcli_allocator_probe_runtime target)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND
+       CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*thread")
+        # The shared runtime permits these probes to interpose global new/delete;
+        # Clang's static TSan C++ runtime defines the same symbols strongly.
+        execute_process(
+            COMMAND "${CMAKE_CXX_COMPILER}" --print-runtime-dir
+            OUTPUT_VARIABLE tsan_runtime_directory
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND_ERROR_IS_FATAL ANY)
+        target_link_options(${target} PRIVATE -shared-libsan)
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH
+            "${tsan_runtime_directory}")
+    endif()
+endfunction()
+
+if(TGCLI_COMMAND_ASSET_TESTS)
+    find_program(TGCLI_NODE_EXECUTABLE NAMES node REQUIRED)
+endif()
+find_program(TGCLI_BASH_EXECUTABLE NAMES bash REQUIRED)
+find_program(TGCLI_ZSH_EXECUTABLE NAMES zsh)
+if(NOT TGCLI_ZSH_EXECUTABLE)
+    message(STATUS "zsh completion behavior test will be skipped: zsh is unavailable")
+endif()
+
 add_executable(tgcli_unit_tests
     account_audit_test.cpp
     account_removal_test.cpp
@@ -122,6 +148,7 @@ target_compile_definitions(tgcli_unit_tests
 add_executable(tgcli_cancellation_allocation_test cancellation_allocation_test.cpp)
 target_include_directories(tgcli_cancellation_allocation_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_features(tgcli_cancellation_allocation_test PRIVATE cxx_std_20)
+tgcli_allocator_probe_runtime(tgcli_cancellation_allocation_test)
 add_test(
     NAME cancellation-stop-is-allocation-free
     COMMAND tgcli_cancellation_allocation_test)
@@ -151,6 +178,7 @@ add_executable(tgcli_stream_callback_safety_tests
     support/scripted_td_runtime.cpp)
 target_link_libraries(tgcli_stream_callback_safety_tests
     PRIVATE tgcli_daemon tgcli_core Catch2::Catch2WithMain)
+tgcli_allocator_probe_runtime(tgcli_stream_callback_safety_tests)
 target_include_directories(tgcli_stream_callback_safety_tests
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -231,19 +259,22 @@ add_test(
 set_tests_properties(
     ci-portability-source-contract
     PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
-add_test(
-    NAME command-registry-completion-assets
-    COMMAND node "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" static)
-add_test(
-    NAME command-registry-completion-bash
-    COMMAND node "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" bash)
-add_test(
-    NAME command-registry-completion-zsh
-    COMMAND node "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" zsh)
-add_test(
-    NAME command-registry-completion-runtime
-    COMMAND node "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" runtime
-        "$<TARGET_FILE:tgcli>")
+if(TGCLI_COMMAND_ASSET_TESTS)
+    add_test(
+        NAME command-registry-completion-assets
+        COMMAND "${TGCLI_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" static)
+    add_test(
+        NAME command-registry-completion-bash
+        COMMAND "${TGCLI_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" bash)
+    add_test(
+        NAME command-registry-completion-zsh
+        COMMAND "${TGCLI_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" zsh)
+    set_tests_properties(command-registry-completion-zsh PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(
+        NAME command-registry-completion-runtime
+        COMMAND "${TGCLI_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verify_command_assets.mjs" runtime
+            "$<TARGET_FILE:tgcli>")
+endif()
 add_test(
     NAME completion-install-assets
     COMMAND "${CMAKE_COMMAND}"
@@ -274,7 +305,8 @@ add_test(
     NAME tdlib-session-source-contract
     COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/scripts/verify_tdlib_session_source_contract.py"
-        --repo-root "${CMAKE_SOURCE_DIR}")
+        --repo-root "${CMAKE_SOURCE_DIR}"
+        --tdlib-source "${TGCLI_TDLIB_SOURCE}")
 add_test(
     NAME tdlib-stream-source-contract
     COMMAND "${Python3_EXECUTABLE}"

@@ -353,7 +353,7 @@ publish_download_file(const core::TdFile& completed_file, const DownloadDestinat
     }
     const auto source_parent = open_parent(completed_file.local->path);
     if (!source_parent) {
-        return error(DownloadFilesystemReason::InvalidPath, final_path);
+        return error(DownloadFilesystemReason::OpenFailed, final_path);
     }
     const Descriptor source(::openat(source_parent->descriptor.get(), source_parent->leaf.c_str(),
                                      O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
@@ -381,7 +381,7 @@ publish_download_file(const core::TdFile& completed_file, const DownloadDestinat
     if (!valid_temp_token(token)) {
         return error(DownloadFilesystemReason::OpenFailed, final_path);
     }
-    const auto temporary = "." + destination_parent->leaf + ".tgcli-download." + token + ".tmp";
+    const auto temporary = ".tgcli-download." + token + ".tmp";
     const Descriptor output(::openat(destination_parent->descriptor.get(), temporary.c_str(),
                                      O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (!output) {

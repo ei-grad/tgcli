@@ -255,6 +255,25 @@ class AccountAuditLog;
 class AccountAuditRecoveryPermit;
 struct AccountAuditSpoolHoldAccess;
 
+class MixedAccountAuditRecordAdapter final {
+  public:
+    explicit MixedAccountAuditRecordAdapter(std::string account);
+    ~MixedAccountAuditRecordAdapter();
+    MixedAccountAuditRecordAdapter(const MixedAccountAuditRecordAdapter&) = delete;
+    MixedAccountAuditRecordAdapter& operator=(const MixedAccountAuditRecordAdapter&) = delete;
+    MixedAccountAuditRecordAdapter(MixedAccountAuditRecordAdapter&&) = delete;
+    MixedAccountAuditRecordAdapter& operator=(MixedAccountAuditRecordAdapter&&) = delete;
+    [[nodiscard]] bool consume(const nlohmann::json& record, bool invocation_previously_seen,
+                               LogoutAuditFailure& failure, std::uint64_t audit_generation);
+    [[nodiscard]] LogoutAuditInspection finish();
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+bool parse_mixed_account_audit_record(std::string_view bytes, nlohmann::json& record);
+
 class AccountAuditCoordinator final : public std::enable_shared_from_this<AccountAuditCoordinator> {
   public:
     class Guard final {
@@ -445,6 +464,10 @@ class AccountAuditAppendPermit final {
 
     [[nodiscard]] bool valid() const;
     [[nodiscard]] std::vector<AccountAuditSpoolHold> issue_spool_holds();
+    [[nodiscard]] bool
+    release_absent_spool_holds(const AccountAuditCoordinator::Guard& guard,
+                               AccountAuditFailure& failure,
+                               const std::shared_ptr<const testing::FileSpoolHooks>& hooks = {});
     [[nodiscard]] bool release_spool_hold(AccountAuditSpoolReleaseReceipt receipt,
                                           const AccountAuditCoordinator::Guard& guard,
                                           AccountAuditFailure& failure);

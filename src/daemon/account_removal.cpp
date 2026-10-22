@@ -13,6 +13,7 @@
 #include <ctime>
 #include <fcntl.h>
 #include <string_view>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -230,7 +231,18 @@ bool AccountRemovalCoordinator::preflight(std::string_view account, RequestSessi
 // The transaction is linear because each callback executes while Store holds config.lock.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void AccountRemovalCoordinator::remove(const proto::Request& request, RequestSession& session) {
-    const std::unique_lock operation_lock(operation_mutex_);
+    std::unique_lock operation_lock(operation_mutex_, std::defer_lock);
+    while (!operation_lock.try_lock()) {
+        if (session.cancellation_requested()) {
+            return;
+        }
+        if (deadline_expired(session.deadline())) {
+            session.error("TIMEOUT", "account removal timed out",
+                          {{"operation", "account_remove"}, {"state", nullptr}}, kTimeout);
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     const auto arguments = parse_arguments(request, session);
     if (!arguments) {
         return;
@@ -286,10 +298,11 @@ void AccountRemovalCoordinator::remove(const proto::Request& request, RequestSes
                 ? "Remove local account \"" + account_ +
                       "\" while keeping its Telegram session? [y/N] "
                 : "Remove account \"" + account_ + "\" and log out remotely? [y/N] ";
+        const auto auth_identity = remote_.authorization_identity();
         auto confirmation = session.challenge(
             {proto::ChallengeKind::DestructiveConfirmation,
-             std::nullopt,
-             std::nullopt,
+             auth_identity ? std::optional{auth_identity->first} : std::nullopt,
+             auth_identity ? std::optional{auth_identity->second} : std::nullopt,
              prompt,
              {{"action", "account_remove"}, {"target", proto::serialize(removal.plan)}},
              false});

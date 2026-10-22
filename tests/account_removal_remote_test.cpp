@@ -402,6 +402,33 @@ TEST_CASE("TD removal rejects partially authenticated states without a logout se
     CHECK(scripted->sent_functions().size() == 1);
 }
 
+TEST_CASE("TD removal waits for an existing close before proving no session remains",
+          "[removal][remote]") {
+    const TempRemoteTree tree;
+    auto runtime = std::make_unique<test::ScriptedTdRuntime>();
+    auto* scripted = runtime.get();
+    core::TdClient client(std::move(runtime));
+    const auto store = tree.store();
+    REQUIRE(scripted->wait_for_clients(1));
+    const auto generation = scripted->clients().front();
+    scripted->push_response(generation, 1, {}, core::AuthStateData{core::AuthState::Closing});
+    SessionFixture request;
+    TdAccountRemovalRemote remote(client, store, tree.environment(), "work", "1.0.0");
+    auto proof = std::async(std::launch::async, [&] {
+        return remote.prove_remote_logout(plan(), snapshot(), false, request.session,
+                                          [](AuditStage) { return true; });
+    });
+    CHECK(proof.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+    scripted->push_update(generation, {}, core::AuthStateData{core::AuthState::Closed});
+    REQUIRE(scripted->wait_for_clients(2));
+    const auto replacement = scripted->clients()[1];
+    scripted->push_response(replacement, 1, {},
+                            core::AuthStateData{core::AuthState::WaitPhoneNumber});
+    const auto result = proof.get();
+    REQUIRE(std::holds_alternative<AccountRemoveRemoteResult>(result));
+    CHECK(std::get<AccountRemoveRemoteResult>(result) == AccountRemoveRemoteResult::NotPresent);
+}
+
 TEST_CASE("TD removal reports an unconfirmed timeout when initial auth state is unavailable",
           "[removal][remote][timeout]") {
     const TempRemoteTree tree;

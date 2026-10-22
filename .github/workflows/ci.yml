@@ -110,8 +110,6 @@ jobs:
 
       - name: Build tdlib prefix
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
-        # macOS: build-tdlib.sh installs headers with GNU install/cp flags;
-        # coreutils' gnubin provides them (and nproc) ahead of the BSD tools.
         run: |
           if [ "${{ runner.os }}" = "macOS" ]; then
             export PATH="$(brew --prefix)/opt/coreutils/libexec/gnubin:$PATH"
@@ -133,6 +131,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gperf libssl-dev zlib1g-dev ninja-build ccache zsh
+
+      - name: Install Clang TSan toolchain
+        if: matrix.preset == 'tsan'
+        run: sudo apt-get install -y clang-18 libclang-rt-18-dev
 
       - name: Resolve tdlib prefix path
         id: tdlib
@@ -159,14 +161,18 @@ jobs:
         run: ./scripts/build-tdlib.sh "${{ steps.tdlib.outputs.prefix }}"
 
       - name: Configure
-        run: >-
-          TDLIB_SRC="$HOME/.cache/tgcli-dev/td"
-          TGCLI_TDLIB_PREFIX="${{ steps.tdlib.outputs.prefix }}"
-          cmake --preset ${{ matrix.preset }}
+        run: |
+          compiler_options=()
+          if [ "${{ matrix.preset }}" = "tsan" ]; then
+            compiler_options+=(-DCMAKE_CXX_COMPILER=clang++-18)
+          fi
+          TDLIB_SRC="$HOME/.cache/tgcli-dev/td" \
+            TGCLI_TDLIB_PREFIX="${{ steps.tdlib.outputs.prefix }}" \
+            cmake --preset ${{ matrix.preset }} "${compiler_options[@]}"
 
       - name: Build
-        # setarch -R: gcc's TSan runtime rejects vm.mmap_rnd_bits > 28, and
-        # Catch2 test discovery executes the binary at build time.
+        # Disabling ASLR avoids TSan shadow-address collisions. Catch2 test
+        # discovery executes the instrumented binary at build time.
         run: |
           if [ "${{ matrix.preset }}" = "tsan" ]; then
             setarch "$(uname -m)" -R cmake --build --preset ${{ matrix.preset }}
@@ -216,8 +222,6 @@ jobs:
 
       - name: Build tdlib prefix
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
-        # build-tdlib.sh installs headers with GNU install/cp flags; coreutils'
-        # gnubin provides them (and nproc) ahead of the BSD tools.
         run: |
           export PATH="$(brew --prefix)/opt/coreutils/libexec/gnubin:$PATH"
           ./scripts/build-tdlib.sh "${{ steps.tdlib.outputs.prefix }}"
@@ -250,7 +254,7 @@ jobs:
       - name: clang-format
         run: |
           shopt -s globstar
-          clang-format-18 --dry-run -Werror src/**/*.hpp src/**/*.cpp tests/*.cpp
+          clang-format-18 --dry-run -Werror src/**/*.hpp src/**/*.cpp tests/**/*.hpp tests/**/*.cpp
 
       - name: Cache tdlib prefix
         id: tdlib-cache
@@ -272,4 +276,4 @@ jobs:
             cmake --preset tidy
           shopt -s globstar
           clang-tidy-18 -p build/tidy --warnings-as-errors='*' \
-            src/**/*.cpp tests/*.cpp
+            src/**/*.cpp tests/**/*.cpp

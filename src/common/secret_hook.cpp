@@ -275,6 +275,11 @@ HookResult run_impl(const HookRequest& request, const testing::RunHooks& hooks) 
         return failure(request.field, HookFailure::Spawn);
     }
     if (child == 0) {
+        sigset_t unblocked;
+        sigemptyset(&unblocked);
+        if (::sigprocmask(SIG_SETMASK, &unblocked, nullptr) != 0) {
+            ::_exit(127);
+        }
         standard_output.read.reset();
         standard_error.read.reset();
         spawn_error.read.reset();
@@ -424,7 +429,7 @@ HookResult run_impl(const HookRequest& request, const testing::RunHooks& hooks) 
         })) {
         return failure(request.field, HookFailure::StdoutInvalid);
     }
-    return {std::move(output.value), {}};
+    return {output.value, {}};
 }
 
 HookResult run(const HookRequest& request) {

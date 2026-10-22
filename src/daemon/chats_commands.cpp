@@ -408,6 +408,7 @@ class ChatsRun {
         }
         json items = json::array();
         std::int32_t prefix_limit = kDialogBatch;
+        bool exhausted = false;
         while (items.size() < static_cast<std::size_t>(state_.limit)) {
             const auto prefix = materialize_prefix(prefix_limit);
             if (!prefix || !append_matches(*prefix, items)) {
@@ -416,17 +417,23 @@ class ChatsRun {
             if (items.size() == static_cast<std::size_t>(state_.limit)) {
                 break;
             }
-            const auto load_status = load_more();
-            if (load_status == LoadStatus::Failed) {
-                return;
+            if (!exhausted) {
+                const auto load_status = load_more();
+                if (load_status == LoadStatus::Failed) {
+                    return;
+                }
+                exhausted = load_status == LoadStatus::Exhausted;
             }
-            if (load_status == LoadStatus::Exhausted) {
+            if (exhausted && prefix_complete_) {
                 break;
             }
             if (prefix_limit <= std::numeric_limits<std::int32_t>::max() - kDialogBatch) {
                 prefix_limit += kDialogBatch;
-            } else {
+            } else if (prefix_limit != std::numeric_limits<std::int32_t>::max()) {
                 prefix_limit = std::numeric_limits<std::int32_t>::max();
+            } else {
+                internal_error();
+                return;
             }
         }
         auto next = continuation(items.size());
@@ -450,6 +457,7 @@ class ChatsRun {
             internal_error();
             return std::nullopt;
         }
+        prefix_complete_ = chats->chat_ids.size() < static_cast<std::size_t>(prefix_limit);
         Prefix prefix;
         prefix.reserve(chats->chat_ids.size());
         for (const auto chat_id : chats->chat_ids) {
@@ -682,6 +690,7 @@ class ChatsRun {
     ReadyReadSession reads_;
     std::shared_ptr<const AuthStateSnapshot> snapshot_;
     std::optional<ChatKey> last_scanned_;
+    bool prefix_complete_ = false;
     std::int64_t user_id_ = 0;
 };
 
@@ -713,9 +722,29 @@ class UnreadRun {
     }
 
   private:
+    bool load_next_batch(const core::TdChatList& list, bool& exhausted) {
+        auto loaded = read(
+            [&](const auto& current) { return client_.load_chats(current, list, kDialogBatch); });
+        if (!loaded) {
+            return false;
+        }
+        if (const auto* error = loaded->value.get_if<core::TdError>()) {
+            if (error->code != 404) {
+                td_error(*error);
+                return false;
+            }
+            exhausted = true;
+        } else if (loaded->value.get_if<core::TdOk>() == nullptr) {
+            internal_error();
+            return false;
+        }
+        return true;
+    }
+
     std::optional<std::vector<std::int64_t>> load_complete_list(core::TdChatListKind kind) {
         const core::TdChatList list{.kind = kind, .folder_id = 0, .tdlib_type_id = 0};
         std::int32_t prefix_limit = kDialogBatch;
+        bool exhausted = false;
         for (;;) {
             auto listed = read([&](const auto& current) {
                 return client_.get_chats(current, list, prefix_limit);
@@ -736,27 +765,19 @@ class UnreadRun {
             }
             auto ids = chats->chat_ids;
 
-            auto loaded = read([&](const auto& current) {
-                return client_.load_chats(current, list, kDialogBatch);
-            });
-            if (!loaded) {
+            if (!exhausted && !load_next_batch(list, exhausted)) {
                 return std::nullopt;
             }
-            if (const auto* error = loaded->value.get_if<core::TdError>()) {
-                if (error->code == 404) {
-                    return ids;
-                }
-                td_error(*error);
-                return std::nullopt;
-            }
-            if (loaded->value.get_if<core::TdOk>() == nullptr) {
-                internal_error();
-                return std::nullopt;
+            if (exhausted && ids.size() < static_cast<std::size_t>(prefix_limit)) {
+                return ids;
             }
             if (prefix_limit <= std::numeric_limits<std::int32_t>::max() - kDialogBatch) {
                 prefix_limit += kDialogBatch;
-            } else {
+            } else if (prefix_limit != std::numeric_limits<std::int32_t>::max()) {
                 prefix_limit = std::numeric_limits<std::int32_t>::max();
+            } else {
+                internal_error();
+                return std::nullopt;
             }
         }
     }

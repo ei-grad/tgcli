@@ -9,6 +9,108 @@ tgcli \- Telegram command-line client
 .B tgcli
 uses a per-account daemon for Telegram operations. Client-local metadata commands
 do not read account configuration or contact the daemon.
+.SH GETTING STARTED
+Run
+.B tgcli login
+from a terminal and enter the Telegram application credentials and authentication
+challenges. Application credentials are available at https://my.telegram.org.
+Use
+.B tgcli login --qr
+for QR authentication or
+.B tgcli login --bot
+for a hidden bot-token prompt. For another account, use
+.B tgcli account add work
+followed by
+.BR "tgcli --account work login" .
+.SH COMMANDS
+.TP
+.B chats, unread, read (history), search, resolve
+List dialogs, unread dialogs, history, search results, or resolve a selector.
+.TP
+.B me, login, logout
+Inspect the current user or change authentication state.
+.TP
+.B msg get|link|edit|delete|forward|react|pin|unpin
+Read or modify messages. Forward syntax is
+.BR "msg forward <from> <id>... <to>" .
+.TP
+.B send, download, fetch
+Send text, download an attachment, or fetch history into the TDLib cache.
+.TP
+.B chat, contact, folder, topic, saved, session, storage
+Inspect or manage their respective Telegram objects. Use
+.B tgcli <group> --help
+to list operations and
+.B tgcli <group> <operation> --help
+for arguments.
+.TP
+.B listen, wait-for
+Stream updates or wait for a matching message.
+.TP
+.B account add|list|show|use|remove
+Manage isolated accounts and the default account.
+.TP
+.B daemon run|status|stop|restart, doctor, version
+Control the daemon, diagnose its state, or report versions.
+.TP
+.B schema [--all] <command>, completion bash|zsh|fish, raw -
+Print JSON contracts, print completion scripts, or invoke the reviewed raw subset.
+.SH OPTIONS
+.TP
+.B --account NAME
+Select an account; otherwise use TGCLI_ACCOUNT or the configured default.
+.TP
+.B --json
+Print structured JSON data on stdout. Diagnostics use stderr.
+.TP
+.B --allow-write
+Grant Telegram writes for this invocation. TGCLI_ALLOW_WRITE=0 overrides grants.
+.TP
+.B --dry-run
+Validate a supported mutation and print its plan without executing it.
+.TP
+.B --yes
+Approve a destructive operation without an interactive confirmation.
+.TP
+.B --timeout SECONDS
+Set the command deadline. Streaming and transfer defaults differ from reads.
+.TP
+.B --cursor TOKEN
+Resume a paginated command; retain the original page size and filters.
+.TP
+.B --idempotency-key KEY
+Deduplicate a supported write operation.
+.TP
+.B -v, --verbose
+Print tgcli diagnostics on stderr.
+.TP
+.B --no-daemon
+Run in-process for debugging; unavailable for daemon lifecycle commands.
+.TP
+.B --no-color
+Accepted no-op: output contains no ANSI escapes.
+.PP
+Options vary by command. Use
+.B tgcli <command> --help
+for the accepted surface. Secrets such as passwords and bot tokens must never
+be passed in command arguments or environment variables.
+.SH EXIT STATUS
+0: success; 1: generic/internal error; 2: invalid usage; 3: authentication required;
+4: object not found; 5: rate limited; 6: write denied or confirmation required;
+7: deadline expired. A planned listen expiry exits 0.
+.SH ENVIRONMENT
+.TP
+.B TGCLI_ACCOUNT
+Default account selector.
+.TP
+.B TGCLI_ALLOW_WRITE
+Exactly 0 denies writes; exactly 1 grants them. Other set values are invalid.
+.TP
+.B TGCLI_MEDIA_DIR
+Default download destination.
+.TP
+.B XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR
+Select configuration, TDLib data, private state and socket locations.
 .SH RAW SUBSET
 .B tgcli raw -
 reads one JSON request from standard input and invokes only the function subset

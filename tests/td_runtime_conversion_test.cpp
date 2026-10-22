@@ -482,6 +482,61 @@ TEST_CASE("async TDLib log failure diagnostics handle best-effort write outcomes
     }
 }
 
+TEST_CASE("native auth request transfer wipes only while tgcli retains ownership",
+          "[core][tdlib][auth][wipe]") {
+    constexpr std::array kinds{
+        TdFunctionKind::SetAuthenticationPhoneNumber,  TdFunctionKind::CheckAuthenticationBotToken,
+        TdFunctionKind::SetAuthenticationEmailAddress, TdFunctionKind::CheckAuthenticationEmailCode,
+        TdFunctionKind::CheckAuthenticationCode,       TdFunctionKind::RegisterUser,
+        TdFunctionKind::CheckAuthenticationPassword,   TdFunctionKind::SetTdlibParameters,
+    };
+    for (const auto kind : kinds) {
+        for (const bool consume : {false, true}) {
+            for (const auto length : {std::size_t{6}, std::size_t{80}}) {
+                DYNAMIC_SECTION("kind=" << static_cast<int>(kind) << " consumed=" << consume
+                                        << " bytes=" << length) {
+                    const auto expected_bytes =
+                        length * (kind == TdFunctionKind::RegisterUser ||
+                                          kind == TdFunctionKind::SetTdlibParameters
+                                      ? 2
+                                      : 1);
+                    TdValue function;
+                    if (kind == TdFunctionKind::SetTdlibParameters) {
+                        TdlibParameters parameters;
+                        parameters.database_encryption_key = std::string(length, 's');
+                        parameters.api_hash = std::string(length, 'h');
+                        function = detail::make_production_tdlib_parameters_for_test(
+                            std::move(parameters));
+                    } else {
+                        function = detail::make_production_auth_function_for_test(
+                            kind == TdFunctionKind::RegisterUser
+                                ? TdAuthRequest(kind, std::string(length, 's'),
+                                                std::string(length, 't'))
+                                : TdAuthRequest(kind, std::string(length, 's')));
+                    }
+                    std::size_t wiped_bytes = 0;
+                    bool zeroed = true;
+                    const auto evidence = detail::production_auth_function_transfer_for_test(
+                        function, consume,
+                        [&](std::string_view stage, const char* bytes, std::size_t size) {
+                            CHECK(stage == "td_auth_native");
+                            wiped_bytes += size;
+                            zeroed &= std::all_of(bytes, bytes + size,
+                                                  [](char value) { return value == '\0'; });
+                        });
+                    CHECK(evidence.source_released);
+                    CHECK(evidence.transfer_consumed == consume);
+                    if (consume) {
+                        CHECK(evidence.exact_identity);
+                    }
+                    CHECK(wiped_bytes == (consume ? 0 : expected_bytes));
+                    CHECK(zeroed);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("production converter covers all pinned authorization states and metadata",
           "[core][tdlib][td-runtime-converter]") {
     std::vector<std::pair<NativeObjectPtr, AuthStateData>> cases;

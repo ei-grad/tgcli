@@ -5,11 +5,13 @@
 #include "daemon/removal_journal.hpp"
 #include "daemon/removal_planner.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 
 namespace tgcli::daemon {
@@ -39,6 +41,10 @@ class AccountRemovalRemote {
     AccountRemovalRemote& operator=(const AccountRemovalRemote&) = delete;
     AccountRemovalRemote(AccountRemovalRemote&&) = delete;
     AccountRemovalRemote& operator=(AccountRemovalRemote&&) = delete;
+    [[nodiscard]] virtual std::optional<std::pair<std::uint64_t, std::uint64_t>>
+    authorization_identity() const {
+        return std::nullopt;
+    }
     [[nodiscard]] virtual RemovalRemoteProof
     prove_remote_logout(const proto::AccountRemovePlan& plan,
                         const std::shared_ptr<const config::ConfigSnapshot>& config_snapshot,

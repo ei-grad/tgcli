@@ -141,6 +141,15 @@ TEST_CASE("test DC environment accepts only the exact trusted value", "[paths][c
     CHECK(error.find("TGCLI_TEST_DC") != std::string::npos);
 }
 
+TEST_CASE("root HOME fallback produces canonical XDG paths", "[paths]") {
+    auto environment = fake_env();
+    environment.home = "/";
+    CHECK(config_file(environment) == "/.config/tgcli/config.toml");
+    CHECK(account_data_dir("main", environment) == "/.local/share/tgcli/accounts/main");
+    CHECK(account_state_dir("main", environment) == "/.local/state/tgcli/accounts/main");
+    CHECK(removals_state_dir(environment) == "/.local/state/tgcli/removals");
+}
+
 TEST_CASE("account selection has exact precedence and validates before path derivation",
           "[paths][config]") {
     std::string error;

@@ -855,10 +855,34 @@ TEST_CASE("bootstrap hook failure is bounded input state with redacted diagnosti
 
     attempt.prompted_app.api_id = 42;
     attempt.prompted_app.api_hash = "prompted-pair";
+    attempt.persist_prompted_app = false;
     const auto retried = bootstrap.run(auth, attempt);
     REQUIRE(retried);
     CHECK(calls.load() == 1);
     REQUIRE(fake.runtime->wait_for_sent(2));
+    const auto configured = store.load();
+    REQUIRE(configured);
+    CHECK(configured.snapshot->accounts.at("main").api_id_cmd == "command-secret-sentinel");
+    CHECK(configured.snapshot->accounts.at("main").api_hash == "configured-hash");
+}
+
+TEST_CASE("bootstrap creates missing XDG parents on the first login", "[core][auth-bootstrap]") {
+    const TempBootstrapRoot root;
+    auto environment = root.environment();
+    environment.xdg_config_home = (root.root_path() / "fresh" / "config").string();
+    environment.xdg_data_home = (root.root_path() / "fresh" / "data").string();
+    const config::Store store(paths::config_file(environment), environment.uid);
+    auto bootstrap_snapshot = capture(root, environment, store, "42", "environment-hash");
+    auto fake = make_fake_boundary();
+    const auto authorization = fake.client->auth_state();
+    core::AuthBootstrap bootstrap(*fake.client, store, std::move(bootstrap_snapshot));
+    const auto result =
+        bootstrap.run(authorization, internal_attempt(*fake.client, *authorization));
+    REQUIRE(result);
+    CHECK(
+        std::filesystem::is_directory(paths::account_data_dir("main", environment) + "/tdlib/db"));
+    REQUIRE(result.materialized_snapshot);
+    CHECK(result.materialized_snapshot->accounts.contains("main"));
 }
 
 TEST_CASE("implicit main materializes atomically only at the pre-parameter boundary",

@@ -441,11 +441,18 @@ class detail::StreamDeliveryRunner {
                 hook->probe(hook->probe_context,
                             testing::StreamDeliveryHooks::ProbePoint::AfterScheduledTerminalClaim);
             }
-            if (auto status = deliver_terminal()) {
-                return status.value();
-            }
-            if (auto status = deliver_item()) {
-                return status.value();
+            for (;;) {
+                if (auto status = deliver_terminal()) {
+                    return status.value();
+                }
+                item_consumed_ = false;
+                if (auto status = deliver_item()) {
+                    return status.value();
+                }
+                claim_scheduled_terminal(current_time());
+                if (!item_consumed_) {
+                    break;
+                }
             }
             schedule_.advance(current);
         }
@@ -534,8 +541,8 @@ class detail::StreamDeliveryRunner {
         if (terminal->cause == StreamTerminalCause::Disconnected) {
             return finish(StreamDeliveryStatus::Disconnected);
         }
+        StreamTerminalFrame frame;
         try {
-            StreamTerminalFrame frame;
             if (terminal->cause == StreamTerminalCause::ProtocolAnswerInvalid) {
                 frame = protocol_answer_invalid_frame(*terminal);
             } else if (terminal->cause == StreamTerminalCause::PlannedSuccess &&
@@ -559,7 +566,17 @@ class detail::StreamDeliveryRunner {
                               .details = {{"operation", "listen"}, {"reason", "internal_error"}},
                               .exit_code = kGeneric}};
             }
-            const auto outcome = deliver_terminal_frame(frame);
+        } catch (...) {
+            // Injected mappers may throw arbitrary types before any transport bytes exist.
+            frame = StreamTerminalErrorFrame{
+                .code = "INTERNAL",
+                .message = "stream terminal mapping failed",
+                .details = {{"operation", match_options_ != nullptr ? "wait_for" : "listen"},
+                            {"reason", "internal_error"}},
+                .exit_code = kGeneric};
+        }
+        try {
+            const auto outcome = deliver_terminal_frame(std::move(frame));
             if (outcome == DeliveryOutcome::Complete) {
                 return StreamDeliveryStatus::TerminalComplete;
             }
@@ -568,13 +585,13 @@ class detail::StreamDeliveryRunner {
             }
             return finish(StreamDeliveryStatus::Suppressed);
         } catch (...) {
-            // The injected terminal builder and transport expose arbitrary exception types. Once
-            // terminal delivery starts, none can be retried without risking a duplicate frame.
+            // Transports may throw arbitrary types after writing a partial frame.
             return transport_failure(StreamDeliveryStatus::Disconnected);
         }
     }
 
     [[nodiscard]] std::optional<StreamDeliveryStatus> deliver_item() {
+        bool delivery_started = false;
         try {
             auto item = state_->copy_front();
             if (!item) {
@@ -584,6 +601,7 @@ class detail::StreamDeliveryRunner {
                 auto match = match_options_->item_matcher ? match_options_->item_matcher(*item)
                                                           : std::optional<nlohmann::json>{};
                 static_cast<void>(state_->consume_front());
+                item_consumed_ = true;
                 if (match && state_->claim({.cause = StreamTerminalCause::PlannedSuccess,
                                             .metadata_failure = {}})) {
                     matched_ = std::move(*match);
@@ -593,6 +611,7 @@ class detail::StreamDeliveryRunner {
             if (!state_->begin_item()) {
                 return std::nullopt;
             }
+            delivery_started = true;
             const auto outcome = session_->item(std::move(item->data));
             if (outcome != DeliveryOutcome::Complete) {
                 const auto status = outcome == DeliveryOutcome::Suppressed
@@ -602,14 +621,24 @@ class detail::StreamDeliveryRunner {
             }
             ++delivered_;
             static_cast<void>(state_->consume_front());
+            item_consumed_ = true;
             if (item_options_->count && delivered_ == item_options_->count.value()) {
                 static_cast<void>(state_->claim(
                     {.cause = StreamTerminalCause::PlannedSuccess, .metadata_failure = {}}));
             }
+            if (const auto* const hook = hooks(); hook != nullptr && hook->probe != nullptr) {
+                hook->probe(hook->probe_context,
+                            testing::StreamDeliveryHooks::ProbePoint::AfterItemCompletion);
+            }
             return std::nullopt;
         } catch (...) {
-            // The transport is an application callback and may throw types outside the standard
-            // hierarchy. A begun item cannot be retried without risking a duplicate frame.
+            // Callbacks may throw arbitrary types. Before transport entry a structured terminal
+            // is still safe; after entry an item cannot be retried without duplicate bytes.
+            if (!delivery_started) {
+                static_cast<void>(state_->claim(
+                    {.cause = StreamTerminalCause::Internal, .metadata_failure = {}}));
+                return deliver_terminal();
+            }
             return transport_failure(StreamDeliveryStatus::Disconnected);
         }
     }
@@ -621,6 +650,7 @@ class detail::StreamDeliveryRunner {
     std::optional<StreamPollSchedule::Clock::time_point> deadline_;
     StreamPollSchedule schedule_;
     std::uint64_t delivered_ = 0;
+    bool item_consumed_ = false;
     std::optional<nlohmann::json> matched_;
 
     [[nodiscard]] const testing::StreamDeliveryHooks* hooks() const noexcept {

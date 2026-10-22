@@ -8,7 +8,7 @@
   },
   "recipe": {
     "path": "scripts/release/build-linux-musl.sh",
-    "sha256": "614a6532b4691f233d0892fe3542ef6cddc8c7ed46592129bd8846f5e03b3882"
+    "sha256": "529c1f7c1dd73cb57066d33949b12ccfb2a72740e163e73c52c755c1a9802639"
   },
   "schema_version": 1,
   "target": "x86_64-linux-musl",

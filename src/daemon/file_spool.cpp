@@ -569,7 +569,9 @@ revalidate_edges(std::vector<DirectoryEdge>& edges, SourcePass pass,
         struct stat child {};
         if (::fstatat(edge.parent.get(), edge.component.c_str(), &entry, AT_SYMLINK_NOFOLLOW) !=
             0) {
-            return component_error(pass, errno, DurabilityReason::ReadFailed);
+            return errno == ENOENT || errno == ENOTDIR
+                       ? simple_error(FileSpoolErrorKind::InputChanged)
+                       : component_error(pass, errno, DurabilityReason::ReadFailed);
         }
         mutate_metadata(hooks, FileSpoolMetadata::DirectoryEntry, entry);
         if (::fstat(edge.child.get(), &child) != 0) {

@@ -2,12 +2,17 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <sys/stat.h>
+#if defined(__APPLE__)
+#include <sys/mount.h>
+#endif
 #if defined(__linux__)
 #include <linux/fs.h>
 #include <linux/stat.h>
@@ -106,14 +111,39 @@ mount_identity(int descriptor,
     }
 #if defined(__linux__) && defined(SYS_statx) && defined(STATX_MNT_ID) && defined(AT_EMPTY_PATH)
     struct statx metadata {};
-    if (::syscall(SYS_statx, descriptor, "", AT_EMPTY_PATH, STATX_MNT_ID, &metadata) != 0 ||
-        (metadata.stx_mask & STATX_MNT_ID) == 0) {
+    if (::syscall(SYS_statx, descriptor, "", AT_EMPTY_PATH, STATX_MNT_ID, &metadata) == 0 &&
+        (metadata.stx_mask & STATX_MNT_ID) != 0) {
+        return metadata.stx_mnt_id;
+    }
+#endif
+#if defined(__linux__)
+    // fdinfo exposes the same mount ID on kernels predating STATX_MNT_ID.
+    std::ifstream information("/proc/self/fdinfo/" + std::to_string(descriptor));
+    std::string line;
+    while (std::getline(information, line)) {
+        constexpr std::string_view prefix = "mnt_id:";
+        if (!line.starts_with(prefix)) {
+            continue;
+        }
+        const auto start = line.find_first_not_of(" \t", prefix.size());
+        if (start == std::string::npos) {
+            return std::nullopt;
+        }
+        std::uint64_t result = 0;
+        const auto parsed = std::from_chars(line.data() + start, line.data() + line.size(), result);
+        return parsed.ec == std::errc{} && parsed.ptr == line.data() + line.size()
+                   ? std::optional<std::uint64_t>(result)
+                   : std::nullopt;
+    }
+    return std::nullopt;
+#elif defined(__APPLE__)
+    struct statfs metadata {};
+    if (::fstatfs(descriptor, &metadata) != 0) {
         return std::nullopt;
     }
-    return metadata.stx_mnt_id;
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(metadata.f_fsid.val[0])) << 32U) |
+           static_cast<std::uint32_t>(metadata.f_fsid.val[1]);
 #else
-    // Device identity cannot distinguish bind mounts. Callers fail closed when no equivalent
-    // per-mount identity is available on the host platform.
     static_cast<void>(descriptor);
     return std::nullopt;
 #endif
@@ -250,6 +280,9 @@ bool remove_entries(int directory, dev_t root_device, std::uint64_t root_mount_i
         }
 #if defined(__linux__)
         const Descriptor entry(::openat(directory, name.c_str(), O_PATH | O_CLOEXEC | O_NOFOLLOW));
+#elif defined(__APPLE__)
+        const Descriptor entry(
+            ::openat(directory, name.c_str(), O_EVTONLY | O_SYMLINK | O_CLOEXEC));
 #else
         const Descriptor entry;
 #endif

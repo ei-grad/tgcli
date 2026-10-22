@@ -234,6 +234,21 @@ TEST_CASE("download publication rejects source and destination symlink traversal
           DownloadFilesystemReason::InvalidPath);
 }
 
+TEST_CASE("download publication supports a filesystem maximum-length final leaf",
+          "[download][filesystem]") {
+    const TempDirectory temporary;
+    const auto source = temporary.root() / "source.bin";
+    write_file(source, "payload");
+    const auto maximum_leaf = ::pathconf(temporary.root().c_str(), _PC_NAME_MAX);
+    REQUIRE(maximum_leaf >= 255);
+    const std::string leaf(255, 'a');
+    const auto destination = std::get<DownloadDestination>(
+        prepare_download_destination(leaf, std::nullopt, temporary.root().string()));
+    const auto published = publish_download_file(completed_file(source, 7), destination);
+    REQUIRE(std::holds_alternative<PublishedDownload>(published));
+    CHECK(read_file(std::get<PublishedDownload>(published).path) == "payload");
+}
+
 TEST_CASE("download publication enforces size and pre-publish stop with cleanup",
           "[download][filesystem]") {
     const TempDirectory temporary;
@@ -283,7 +298,7 @@ TEST_CASE("download copy never writes beyond the captured source size",
     CHECK(std::get<DownloadFilesystemError>(outcome).reason ==
           DownloadFilesystemReason::CleanupFailed);
     const auto temporary_file =
-        temporary.root() / ".result.bin.tgcli-download.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmp";
+        temporary.root() / ".tgcli-download.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmp";
     REQUIRE(std::filesystem::exists(temporary_file));
     CHECK(std::filesystem::file_size(temporary_file) == 7);
 }

@@ -70,12 +70,16 @@ cmake --build "$BUILD_DIR" -j "$JOBS" --target install
 # install rules, but its headers are not. td_api_json.h is generated into the
 # source tree; tl_json.h pulls in tdutils headers, of which config.h is
 # generated into the build tree.
-install -Dm644 "$SRC_DIR/td/generate/auto/td/telegram/td_api_json.h" \
+install -d "$PREFIX/include/td/telegram" "$PREFIX/include/td/tl"
+install -m644 "$SRC_DIR/td/generate/auto/td/telegram/td_api_json.h" \
     "$PREFIX/include/td/telegram/td_api_json.h"
-install -Dm644 "$SRC_DIR/td/tl/tl_json.h" "$PREFIX/include/td/tl/tl_json.h"
-(cd "$SRC_DIR/tdutils" && find td/utils -name '*.h' -print0 \
-    | xargs -0 cp --parents -t "$PREFIX/include")
-install -Dm644 "$BUILD_DIR/tdutils/td/utils/config.h" \
+install -m644 "$SRC_DIR/td/tl/tl_json.h" "$PREFIX/include/td/tl/tl_json.h"
+while IFS= read -r -d '' header; do
+    relative_header="${header#"$SRC_DIR/tdutils/"}"
+    install -d "$PREFIX/include/$(dirname "$relative_header")"
+    install -m644 "$header" "$PREFIX/include/$relative_header"
+done < <(find "$SRC_DIR/tdutils/td/utils" -name '*.h' -print0)
+install -m644 "$BUILD_DIR/tdutils/td/utils/config.h" \
     "$PREFIX/include/td/utils/config.h"
 
 # Smoke check: the exported JSON-conversion header must compile standalone.
@@ -92,7 +96,8 @@ printf '%s\n' \
     "  \"immutable_ref\": \"$TDLIB_REV\"," \
     '  "generated_header_contract": "doxygen-normalized-v2"' \
     '}' > "$PROVENANCE_FILE"
-install -Dm644 "$PROVENANCE_FILE" \
+install -d "$PREFIX/share/tgcli"
+install -m644 "$PROVENANCE_FILE" \
     "$PREFIX/share/tgcli/tdlib-source.json"
 
 echo "tdlib $TDLIB_REV installed into: $PREFIX" >&2

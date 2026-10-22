@@ -1146,7 +1146,8 @@ bool apply_spool_transition(IdempotencyEntry& entry, const SpoolRef& spool,
                     {"device", spool.file.device},     {"inode", spool.file.inode},
                     {"mtime_ns", spool.file.mtime_ns}, {"ctime_ns", spool.file.ctime_ns}};
     if (entry.state != IdempotencyEntryState::Pending ||
-        entry.operation != AccountAuditOperation::SavedAttach ||
+        (entry.operation != AccountAuditOperation::SavedAttach &&
+         !WriteOperation(entry.operation).uses_photo_spool()) ||
         !validate_account_audit_persisted_spool(spool, entry.invocation_id) ||
         !entry.plan.is_object() || !entry.plan.contains("file") || entry.plan["file"] != file ||
         (entry.spool && *entry.spool != spool)) {

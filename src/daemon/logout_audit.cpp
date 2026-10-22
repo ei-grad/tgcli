@@ -1,5 +1,7 @@
 #include "daemon/logout_audit.hpp"
 
+#include "daemon/account_audit.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -75,6 +77,41 @@ bool valid_named_file(int directory, const char* name, uid_t expected_uid, bool&
            (metadata.st_mode & 07777) == 0600 && metadata.st_nlink == 1;
 }
 
+std::optional<std::string>
+read_named_file(int directory, const char* name, uid_t expected_uid,
+                const std::shared_ptr<const testing::LogoutAuditHooks>& hooks,
+                LogoutAuditFailure& failure);
+
+bool contains_only_legacy_records(std::string_view bytes) {
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto end = bytes.find('\n', offset);
+        nlohmann::json record;
+        if (end == std::string_view::npos ||
+            !parse_mixed_account_audit_record(bytes.substr(offset, end - offset), record) ||
+            !record.is_object() || !record.contains("schema_version") ||
+            record["schema_version"] != 1) {
+            return false;
+        }
+        offset = end + 1;
+    }
+    return true;
+}
+
+bool can_evict_legacy_segment(int directory, const char* name, uid_t expected_uid, bool present,
+                              const std::shared_ptr<const testing::LogoutAuditHooks>& hooks,
+                              LogoutAuditFailure& failure) {
+    if (!present) {
+        return true;
+    }
+    const auto bytes = read_named_file(directory, name, expected_uid, hooks, failure);
+    if (!bytes || !contains_only_legacy_records(*bytes)) {
+        failure.reason = "rotate_failed";
+        return false;
+    }
+    return true;
+}
+
 bool rotate_if_needed(int directory, uid_t expected_uid, std::size_t incoming_size,
                       bool begin_group,
                       const std::shared_ptr<const testing::LogoutAuditHooks>& hooks,
@@ -111,6 +148,10 @@ bool rotate_if_needed(int directory, uid_t expected_uid, std::size_t incoming_si
     bool oldest_present = false;
     if (!valid_named_file(directory, names.back(), expected_uid, oldest_present)) {
         failure.reason = "path_invalid";
+        return false;
+    }
+    if (!can_evict_legacy_segment(directory, names.back(), expected_uid, oldest_present, hooks,
+                                  failure)) {
         return false;
     }
     if (oldest_present && ::unlinkat(directory, names.back(), 0) != 0) {
@@ -188,7 +229,7 @@ read_named_file(int directory, const char* name, uid_t expected_uid,
         return std::nullopt;
     }
     struct stat metadata {};
-    constexpr std::uint64_t kReadLimit = std::uint64_t{64} * 1024 * 1024;
+    constexpr std::uint64_t kReadLimit = account_audit_limits::kLegacySegmentBytes;
     if (::fstat(file.get(), &metadata) != 0 || metadata.st_size < 0 ||
         static_cast<std::uint64_t>(metadata.st_size) > kReadLimit) {
         failure.reason = "path_invalid";
@@ -507,48 +548,86 @@ LogoutAuditInspection LogoutAuditLog::inspect() const {
 
     constexpr std::array<const char*, 5> names{"audit.log.4", "audit.log.3", "audit.log.2",
                                                "audit.log.1", "audit.log"};
-    LogoutAuditRecordAdapter adapter(account_);
+    MixedAccountAuditRecordAdapter adapter(account_);
     std::set<std::string, std::less<>> seen_invocations;
+    const auto invalid = [&] {
+        return LogoutAuditInspection{LogoutAuditInspectionStatus::Invalid,
+                                     adapter.finish().incomplete, failure};
+    };
     for (const auto* name : names) {
-        auto bytes = read_named_file(directory.get(), name, expected_uid_, hooks_, failure);
-        if (!bytes) {
-            return {LogoutAuditInspectionStatus::Invalid, adapter.finish().incomplete,
-                    std::move(failure)};
-        }
-        auto contents = std::move(bytes).value();
-        if (contents.empty()) {
+        const FileDescriptor file(::openat(directory.get(), name, O_RDWR | O_CLOEXEC | O_NOFOLLOW));
+        if (file.get() < 0 && errno == ENOENT) {
             continue;
         }
-        std::size_t offset = 0;
-        while (offset < contents.size()) {
-            const auto end = contents.find('\n', offset);
-            if (end == std::string::npos) {
-                failure.reason = "path_invalid";
-                return {LogoutAuditInspectionStatus::Invalid, adapter.finish().incomplete,
-                        std::move(failure)};
+        struct stat metadata {};
+        if (file.get() < 0 || !valid_file(file.get(), expected_uid_) ||
+            ::fstat(file.get(), &metadata) != 0 || metadata.st_size < 0 ||
+            static_cast<std::uint64_t>(metadata.st_size) >
+                account_audit_limits::kMaximumSegmentBytes) {
+            failure.reason = "path_invalid";
+            return invalid();
+        }
+        if (injected(hooks_, LogoutAuditFault::InspectSync) || ::fsync(file.get()) != 0) {
+            failure.reason = "sync_failed";
+            return invalid();
+        }
+        std::array<char, account_audit_limits::kIoChunkBytes> chunk{};
+        std::string line;
+        bool has_v2 = false;
+        for (;;) {
+            const auto count = ::read(file.get(), chunk.data(), chunk.size());
+            if (count < 0 && errno == EINTR) {
+                continue;
             }
-            if (end == offset) {
-                failure.reason = "path_invalid";
-                return {LogoutAuditInspectionStatus::Invalid, adapter.finish().incomplete,
-                        std::move(failure)};
+            if (count < 0) {
+                failure.reason = "open_failed";
+                return invalid();
             }
-            auto parsed = nlohmann::json::parse(
-                contents.begin() + static_cast<std::ptrdiff_t>(offset),
-                contents.begin() + static_cast<std::ptrdiff_t>(end), nullptr, false);
-            const auto invocation = parsed.is_object() && parsed.contains("invocation_id") &&
-                                            parsed["invocation_id"].is_string()
-                                        ? parsed["invocation_id"].get<std::string>()
-                                        : std::string{};
-            const bool previously_seen = seen_invocations.contains(invocation);
-            if (parsed.is_discarded() || !adapter.consume(parsed, previously_seen, failure)) {
-                failure.reason = "path_invalid";
-                return {LogoutAuditInspectionStatus::Invalid, adapter.finish().incomplete,
-                        std::move(failure)};
+            if (count == 0) {
+                break;
             }
-            if (parsed.value("phase", std::string{}) == "intent") {
-                seen_invocations.emplace(invocation);
+            for (std::size_t index = 0; index < static_cast<std::size_t>(count); ++index) {
+                const auto byte = chunk.at(index);
+                if (byte != '\n') {
+                    if (line.size() == account_audit_limits::kIntentJsonBytes) {
+                        failure.reason = "path_invalid";
+                        return invalid();
+                    }
+                    line.push_back(byte);
+                    continue;
+                }
+                nlohmann::json parsed;
+                const bool parsed_ok = parse_mixed_account_audit_record(line, parsed);
+                const auto invocation = parsed.is_object() && parsed.contains("invocation_id") &&
+                                                parsed["invocation_id"].is_string()
+                                            ? parsed["invocation_id"].get<std::string>()
+                                            : std::string{};
+                const bool previously_seen = seen_invocations.contains(invocation);
+                if (!parsed_ok || !adapter.consume(parsed, previously_seen, failure,
+                                                   static_cast<std::uint64_t>(metadata.st_ino))) {
+                    failure.reason = "path_invalid";
+                    return invalid();
+                }
+                has_v2 = has_v2 || parsed["schema_version"] == 2;
+                if (parsed["phase"] == "intent") {
+                    seen_invocations.emplace(invocation);
+                }
+                line.clear();
             }
-            offset = end + 1;
+        }
+        struct stat final_metadata {};
+        struct stat named_metadata {};
+        if (!line.empty() ||
+            (!has_v2 && static_cast<std::uint64_t>(metadata.st_size) >
+                            account_audit_limits::kLegacySegmentBytes) ||
+            ::fstat(file.get(), &final_metadata) != 0 ||
+            ::fstatat(directory.get(), name, &named_metadata, AT_SYMLINK_NOFOLLOW) != 0 ||
+            final_metadata.st_dev != metadata.st_dev || final_metadata.st_ino != metadata.st_ino ||
+            final_metadata.st_size != metadata.st_size ||
+            named_metadata.st_dev != metadata.st_dev || named_metadata.st_ino != metadata.st_ino ||
+            named_metadata.st_size != metadata.st_size) {
+            failure.reason = "path_invalid";
+            return invalid();
         }
     }
     return adapter.finish();

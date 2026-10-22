@@ -268,7 +268,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          node tests/verify_command_assets.mjs static
+          node tests/verify_command_assets.mjs bash
           node tests/verify_command_assets.mjs zsh
+          TGCLI_TEST_TDLIB_SOURCE=/unused python3 tests/test_m7_foundation_assets.py \
+            M7FoundationAssetTest.test_generator_is_byte_deterministic
 
       - name: Revalidate the pinned build contract
         env:
@@ -329,6 +333,9 @@ jobs:
             "$TOOLCHAIN_IMAGE" \
             "$BUILD_RECIPE" build
 
+      - name: Verify completion bytes from the built Linux binary
+        run: node tests/verify_command_assets.mjs runtime build/release-static/tgcli
+
       - name: Verify the Linux artifact and build provenance
         env:
           SOURCE_SHA: ${{ needs.metadata.outputs.source_sha }}
@@ -365,15 +372,12 @@ jobs:
           install -Dm0644 "$DEPENDENCY_LOCK" "dist/$package/$DEPENDENCY_LOCK"
           install -Dm0644 "$DEPENDENCY_LOCK_SCHEMA" \
             "dist/$package/$DEPENDENCY_LOCK_SCHEMA"
-          packaged_schema_files=(
-            docs/schemas/listen.item.schema.json
-            docs/schemas/stream-manifest.json
-            docs/schemas/stream.error.schema.json
-            docs/schemas/wait-for.result.schema.json
-            docs/schemas/session-list.result.schema.json
-            docs/schemas/session-terminate.result.schema.json
-            docs/schemas/session.error.schema.json
-          )
+          python3 scripts/generate_schema_assets.py list-package-files \
+            --source-root . > build/linux-schema-package-files.txt
+          packaged_schema_files=()
+          while IFS= read -r schema_file; do
+            packaged_schema_files+=("$schema_file")
+          done < build/linux-schema-package-files.txt
           for schema_file in "${packaged_schema_files[@]}"; do
             install -Dm0644 "$schema_file" "dist/$package/$schema_file"
           done
@@ -433,7 +437,7 @@ jobs:
           fi
           bash scripts/check-release-artifact.sh verify-schema-package \
             "dist/$package" \
-            docs/schemas
+            docs/schemas "dist/$package/tgcli"
           bash scripts/check-release-artifact.sh verify-command-assets-package \
             "dist/$package" \
             . \
@@ -1101,15 +1105,12 @@ jobs:
           install -m 0644 "$DEPENDENCY_LOCK" "package/$package/$DEPENDENCY_LOCK"
           install -m 0644 "$DEPENDENCY_LOCK_SCHEMA" \
             "package/$package/$DEPENDENCY_LOCK_SCHEMA"
-          packaged_schema_files=(
-            docs/schemas/listen.item.schema.json
-            docs/schemas/stream-manifest.json
-            docs/schemas/stream.error.schema.json
-            docs/schemas/wait-for.result.schema.json
-            docs/schemas/session-list.result.schema.json
-            docs/schemas/session-terminate.result.schema.json
-            docs/schemas/session.error.schema.json
-          )
+          python3 scripts/generate_schema_assets.py list-package-files \
+            --source-root . > dist/macos-schema-package-files.txt
+          packaged_schema_files=()
+          while IFS= read -r schema_file; do
+            packaged_schema_files+=("$schema_file")
+          done < dist/macos-schema-package-files.txt
           install -d "package/$package/docs/schemas"
           for schema_file in "${packaged_schema_files[@]}"; do
             install -m 0644 "$schema_file" "package/$package/$schema_file"
@@ -1178,7 +1179,7 @@ jobs:
           fi
           bash scripts/check-release-artifact.sh verify-schema-package \
             "package/$package" \
-            docs/schemas
+            docs/schemas "package/$package/tgcli"
           bash scripts/check-release-artifact.sh verify-command-assets-package \
             "package/$package" \
             . \

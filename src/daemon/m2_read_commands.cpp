@@ -904,8 +904,7 @@ void M2ReadCoordinator::search(const proto::Request& request, RequestSession& se
         if (state->scope == SearchScope::Chat) {
             if (next_chat_marker < 0 || next_chat_marker > core::kTdInt53Max ||
                 (chat_marker > 0 && next_chat_marker >= chat_marker) ||
-                (next_chat_marker > 0 &&
-                 (!page_last_chat || next_chat_marker >= *page_last_chat))) {
+                (next_chat_marker > 0 && (!page_last_chat || next_chat_marker > *page_last_chat))) {
                 pagination(session, "search", "marker_not_advancing");
                 return;
             }
@@ -993,7 +992,7 @@ void M2ReadCoordinator::chat_info(const proto::Request& request, RequestSession&
               "unsupported_chat_type");
         return;
     }
-    const auto summary = materialize_chat_summary(*target->observed_chat, target->chat);
+    const auto summary = materialize_chat_summary(*target->observed_chat, target->chat, false);
     if (!summary || summary->identity.usernames.size() > 100 || summary->folder_ids.size() > 100) {
         internal(session, "chat_info");
         return;

@@ -136,6 +136,9 @@ bool ensure_storage_tree(const BootstrapSnapshot& snapshot) {
         snapshot.database_directory,       snapshot.files_directory,
     };
     std::string ignored;
+    if (!paths::ensure_directory_parents(snapshot.data_namespace_directory, ignored)) {
+        return false;
+    }
     return std::ranges::all_of(directories, [&](const std::string& directory) {
         return paths::ensure_private_dir(directory, snapshot.uid, ignored);
     });
@@ -511,7 +514,7 @@ BootstrapResult AuthBootstrap::run(const std::shared_ptr<const AuthStateSnapshot
             return std::move(*mutation_error);
         }
         materialized = mutation.snapshot;
-    } else if (attempt.interactive && attempt.prompted_app.api_id &&
+    } else if (attempt.interactive && attempt.persist_prompted_app && attempt.prompted_app.api_id &&
                attempt.prompted_app.api_hash) {
         auto mutation_control = attempt.control;
         mutation_control.commit_admission = [&] {

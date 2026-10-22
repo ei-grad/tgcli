@@ -125,15 +125,14 @@ struct ManualPoll {
     }
 };
 
-struct SecondPollGate {
+struct ItemCompletionGate {
     using Clock = StreamPollSchedule::Clock;
 
     Clock::time_point current;
     std::mutex mutex;
     std::condition_variable cv;
-    std::size_t sleeps = 0;
-    bool second_entered = false;
-    bool second_released = false;
+    bool entered = false;
+    bool released = false;
 
     std::shared_ptr<testing::StreamDeliveryHooks> hooks() {
         auto result = std::make_shared<testing::StreamDeliveryHooks>();
@@ -142,26 +141,32 @@ struct SecondPollGate {
             return current;
         };
         result->sleep_until = [this](Clock::time_point wake) {
-            std::unique_lock lock(mutex);
+            const std::lock_guard lock(mutex);
             current = wake;
-            ++sleeps;
-            if (sleeps == 2) {
-                second_entered = true;
-                cv.notify_all();
-                cv.wait(lock, [this] { return second_released; });
+        };
+        result->probe_context = this;
+        result->probe = [](void* raw_context,
+                           testing::StreamDeliveryHooks::ProbePoint point) noexcept {
+            if (point != testing::StreamDeliveryHooks::ProbePoint::AfterItemCompletion) {
+                return;
             }
+            auto& gate = *static_cast<ItemCompletionGate*>(raw_context);
+            std::unique_lock lock(gate.mutex);
+            gate.entered = true;
+            gate.cv.notify_all();
+            gate.cv.wait(lock, [&gate] { return gate.released; });
         };
         return result;
     }
 
-    void wait_second() {
+    void wait() {
         std::unique_lock lock(mutex);
-        cv.wait(lock, [this] { return second_entered; });
+        cv.wait(lock, [this] { return entered; });
     }
 
-    void release_second() {
+    void release() {
         const std::lock_guard lock(mutex);
-        second_released = true;
+        released = true;
         cv.notify_all();
     }
 };
@@ -858,9 +863,51 @@ TEST_CASE("stream delivery counts only complete items and claims planned success
     REQUIRE(captured.result);
     CHECK((*captured.result)["count"] == 1);
     CHECK_FALSE(captured.error);
-    CHECK(poll.sleeps >= 2);
+    CHECK(poll.sleeps == 1);
     REQUIRE_FALSE(poll.wakes.empty());
     CHECK(poll.wakes.front() == StreamPollSchedule::Clock::time_point{} + 2ms);
+}
+
+TEST_CASE("stream delivery drains an available burst in one poll",
+          "[stream][subscription][delivery]") {
+    auto hub = std::make_shared<StreamIngressHub>();
+    hub->begin_generation(1001, 7);
+    Captured captured;
+    RequestSession session(request(), capturing_sink(captured), 17, {}, {}, {}, RequestDeadline{});
+    activate(session, hub);
+    REQUIRE(hub->activate_armed(1001, 7, 1) == 1);
+    for (int index = 0; index < 100; ++index) {
+        hub->publish(message_item("{}\n"));
+    }
+    ManualPoll poll;
+    CHECK(
+        run_stream_delivery(
+            session, {.count = 100, .terminal_builder = &terminal_frame, .hooks = poll.hooks()}) ==
+        StreamDeliveryStatus::TerminalComplete);
+    CHECK(captured.items.size() == 100);
+    REQUIRE(captured.result);
+    CHECK((*captured.result)["count"] == 100);
+    CHECK(poll.sleeps == 1);
+}
+
+TEST_CASE("stream decoding failure delivers an internal terminal before transport entry",
+          "[stream][subscription][delivery][exception]") {
+    auto hub = std::make_shared<StreamIngressHub>();
+    hub->begin_generation(1001, 7);
+    Captured captured;
+    RequestSession session(request(), capturing_sink(captured), 17, {}, {}, {}, RequestDeadline{});
+    activate(session, hub);
+    REQUIRE(hub->activate_armed(1001, 7, 1) == 1);
+    hub->publish(message_item("{\n"));
+    ManualPoll poll;
+    CHECK(run_stream_delivery(session, {.count = std::nullopt,
+                                        .terminal_builder = &terminal_frame,
+                                        .hooks = poll.hooks()}) ==
+          StreamDeliveryStatus::TerminalComplete);
+    CHECK(captured.items.empty());
+    REQUIRE(captured.error);
+    CHECK(captured.error->details["cause"] == static_cast<int>(StreamTerminalCause::Internal));
+    CHECK_FALSE(session.cancellation_requested());
 }
 
 TEST_CASE("stream terminal before an item discards the unsent queue",
@@ -983,7 +1030,7 @@ TEST_CASE("Nth completion and external causes retain the forced concurrent winne
                 REQUIRE(hub->activate_armed(1001, 7, 1) == 1);
                 hub->publish(message_item("{}\n", 2));
                 hub->publish(message_item("{}\n", 3));
-                SecondPollGate poll;
+                ItemCompletionGate poll;
                 std::optional<StreamTerminalPayload> observed;
                 std::uint64_t delivered = 0;
                 StreamDeliveryStatus status = StreamDeliveryStatus::InvalidLease;
@@ -1003,13 +1050,13 @@ TEST_CASE("Nth completion and external causes retain the forced concurrent winne
                 if (external_first) {
                     hub->claim_generation(1001, 7, cause);
                     sink->release_item();
-                    poll.wait_second();
+                    poll.wait();
                 } else {
                     sink->release_item();
-                    poll.wait_second();
+                    poll.wait();
                     hub->claim_generation(1001, 7, cause);
                 }
-                poll.release_second();
+                poll.release();
                 worker.join();
 
                 REQUIRE(observed);
@@ -1046,7 +1093,7 @@ TEST_CASE("Nth completion races the actual queue byte overflow in both orders",
             hub->publish(message_item("{}\n", 2));
             hub->publish(message_item("{}\n", 3));
             fill_queue_near_byte_capacity(*hub, 4);
-            SecondPollGate poll;
+            ItemCompletionGate poll;
             std::optional<StreamTerminalPayload> observed;
             std::uint64_t delivered = 0;
             StreamDeliveryStatus status = StreamDeliveryStatus::InvalidLease;
@@ -1070,14 +1117,14 @@ TEST_CASE("Nth completion races the actual queue byte overflow in both orders",
                 overflow.release();
                 publisher.join();
                 sink->release_item();
-                poll.wait_second();
+                poll.wait();
             } else {
                 sink->release_item();
-                poll.wait_second();
+                poll.wait();
                 overflow.release();
                 publisher.join();
             }
-            poll.release_second();
+            poll.release();
             worker.join();
 
             REQUIRE(observed);
@@ -1141,7 +1188,7 @@ TEST_CASE("incomplete suppressed and exceptional items disconnect without termin
     }
 }
 
-TEST_CASE("terminal builder and transport exceptions disconnect after one attempt",
+TEST_CASE("terminal mapper failures report internal and transport failures disconnect",
           "[stream][subscription][terminal][disconnect][exception]") {
     for (const bool builder_throws : {false, true}) {
         DYNAMIC_SECTION("source=" << (builder_throws ? "builder" : "transport")) {
@@ -1170,10 +1217,15 @@ TEST_CASE("terminal builder and transport exceptions disconnect after one attemp
                          return terminal_frame(terminal, delivered_count);
                      },
                  .hooks = poll.hooks()});
-            CHECK(status == StreamDeliveryStatus::Disconnected);
+            CHECK(status == (builder_throws ? StreamDeliveryStatus::TerminalComplete
+                                            : StreamDeliveryStatus::Disconnected));
             CHECK(builder_calls == 1);
-            CHECK(sink->terminals() == static_cast<std::size_t>(!builder_throws));
-            CHECK(session.cancellation_requested());
+            CHECK(sink->terminals() == 1);
+            CHECK(session.cancellation_requested() == !builder_throws);
+            if (builder_throws) {
+                REQUIRE(sink->terminal_error());
+                CHECK(sink->terminal_error()->code == "INTERNAL");
+            }
             auto replacement = hub->reserve(ingress_request());
             CHECK(std::holds_alternative<StreamIngressReservation>(replacement));
         }

@@ -222,29 +222,22 @@ expect_failure_message invalid-release-source-sha 'source SHA is not canonical' 
     env TGCLI_FAKE_VERSION_JSON='{"version":"1.2.3","protocol":3,"tdlib":"1.8.65","commit":"aaaaaaa"}' \
     bash "$checker" verify-version-revision "$version_artifact" aaaaaaa
 
+packaged_schema_names=()
+while IFS= read -r schema_file; do
+    packaged_schema_names+=("${schema_file#docs/schemas/}")
+done < <(python3 "$root/scripts/generate_schema_assets.py" list-package-files --source-root "$root")
+
 schema_package="$fixture_root/schema-package"
 mkdir -p "$schema_package/docs/schemas"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json \
-    session.error.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
     cp "$root/docs/schemas/$schema_file" "$schema_package/docs/schemas/$schema_file"
 done
 bash "$checker" verify-schema-package "$schema_package" "$root/docs/schemas"
 
 missing_schema_package="$fixture_root/missing-schema-package"
 mkdir -p "$missing_schema_package/docs/schemas"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json \
-    session.error.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
+    [[ "$schema_file" != "wait-for.result.schema.json" ]] || continue
     cp "$root/docs/schemas/$schema_file" "$missing_schema_package/docs/schemas/$schema_file"
 done
 expect_failure_message missing-packaged-stream-schema 'file set differs' \
@@ -252,14 +245,7 @@ expect_failure_message missing-packaged-stream-schema 'file set differs' \
 
 tampered_schema_package="$fixture_root/tampered-schema-package"
 mkdir -p "$tampered_schema_package/docs/schemas"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json \
-    session.error.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
     cp "$root/docs/schemas/$schema_file" "$tampered_schema_package/docs/schemas/$schema_file"
 done
 printf '\n' >> "$tampered_schema_package/docs/schemas/listen.item.schema.json"
@@ -268,13 +254,8 @@ expect_failure_message tampered-packaged-stream-schema 'listen.item.schema.json 
 
 symlink_schema_package="$fixture_root/symlink-schema-package"
 mkdir -p "$symlink_schema_package/docs/schemas"
-for schema_file in \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json \
-    session.error.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
+    [[ "$schema_file" != "listen.item.schema.json" ]] || continue
     cp "$root/docs/schemas/$schema_file" "$symlink_schema_package/docs/schemas/$schema_file"
 done
 ln -s "$root/docs/schemas/listen.item.schema.json" \
@@ -285,13 +266,8 @@ expect_failure_message symlink-packaged-stream-schema \
 
 missing_session_schema_package="$fixture_root/missing-session-schema-package"
 mkdir -p "$missing_session_schema_package/docs/schemas"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
+    [[ "$schema_file" != "session.error.schema.json" ]] || continue
     cp "$root/docs/schemas/$schema_file" \
         "$missing_session_schema_package/docs/schemas/$schema_file"
 done
@@ -300,14 +276,7 @@ expect_failure_message missing-packaged-session-schema 'file set differs' \
 
 tampered_session_schema_package="$fixture_root/tampered-session-schema-package"
 mkdir -p "$tampered_session_schema_package/docs/schemas"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json \
-    session.error.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
     cp "$root/docs/schemas/$schema_file" \
         "$tampered_session_schema_package/docs/schemas/$schema_file"
 done
@@ -319,13 +288,8 @@ expect_failure_message tampered-packaged-session-schema \
 
 symlink_session_schema_package="$fixture_root/symlink-session-schema-package"
 mkdir -p "$symlink_session_schema_package/docs/schemas"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
+    [[ "$schema_file" != "session.error.schema.json" ]] || continue
     cp "$root/docs/schemas/$schema_file" \
         "$symlink_session_schema_package/docs/schemas/$schema_file"
 done
@@ -337,14 +301,7 @@ expect_failure_message symlink-packaged-session-schema \
 
 parent_symlink_target="$fixture_root/parent-symlink-target"
 mkdir -p "$parent_symlink_target/schemas"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json \
-    session.error.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
     cp "$root/docs/schemas/$schema_file" "$parent_symlink_target/schemas/$schema_file"
 done
 parent_symlink_package="$fixture_root/parent-symlink-package"
@@ -355,14 +312,7 @@ expect_failure_message symlink-packaged-schema-parent 'packaged docs cannot be a
 
 directory_symlink_target="$fixture_root/directory-symlink-target"
 mkdir -p "$directory_symlink_target"
-for schema_file in \
-    listen.item.schema.json \
-    stream-manifest.json \
-    stream.error.schema.json \
-    wait-for.result.schema.json \
-    session-list.result.schema.json \
-    session-terminate.result.schema.json \
-    session.error.schema.json; do
+for schema_file in "${packaged_schema_names[@]}"; do
     cp "$root/docs/schemas/$schema_file" "$directory_symlink_target/$schema_file"
 done
 directory_symlink_package="$fixture_root/directory-symlink-package"
@@ -387,14 +337,7 @@ for unsafe_reference in '../listen.item.schema.json' '/listen.item.schema.json';
     unsafe_source="$fixture_root/$unsafe_name-source-schemas"
     unsafe_package="$fixture_root/$unsafe_name-schema-package"
     mkdir -p "$unsafe_source" "$unsafe_package/docs/schemas"
-    for schema_file in \
-        listen.item.schema.json \
-        stream-manifest.json \
-        stream.error.schema.json \
-        wait-for.result.schema.json \
-        session-list.result.schema.json \
-        session-terminate.result.schema.json \
-        session.error.schema.json; do
+    for schema_file in "${packaged_schema_names[@]}"; do
         cp "$root/docs/schemas/$schema_file" "$unsafe_source/$schema_file"
         cp "$root/docs/schemas/$schema_file" "$unsafe_package/docs/schemas/$schema_file"
     done
@@ -1252,17 +1195,8 @@ linux = workflow.split("\n  linux-musl:\n", 1)[1].split("\n  macos-arch:\n", 1)[
 if linux.index("verify-linux-build") > linux.index("verify-version-revision"):
     raise SystemExit("Linux full provenance must precede the diagnostic revision check")
 linux_package = linux.split("      - name: Package the Linux artifact\n", 1)[1]
-for schema_file in (
-    "docs/schemas/listen.item.schema.json",
-    "docs/schemas/stream-manifest.json",
-    "docs/schemas/stream.error.schema.json",
-    "docs/schemas/wait-for.result.schema.json",
-    "docs/schemas/session-list.result.schema.json",
-    "docs/schemas/session-terminate.result.schema.json",
-    "docs/schemas/session.error.schema.json",
-):
-    if schema_file not in linux_package:
-        raise SystemExit(f"Linux package is missing packaged schema {schema_file}")
+if "scripts/generate_schema_assets.py list-package-files" not in linux_package:
+    raise SystemExit("package must derive all schema files from the catalogs")
 if "verify-schema-package" not in linux_package:
     raise SystemExit("Linux package does not verify its stream schema catalog")
 if "docs/release/command-assets.json" not in linux_package:
@@ -1302,17 +1236,8 @@ for evidence in (
     if evidence not in universal:
         raise SystemExit(f"universal provenance is missing {evidence}")
 package_step = universal.split("      - name: Package the universal binary\n", 1)[1]
-for schema_file in (
-    "docs/schemas/listen.item.schema.json",
-    "docs/schemas/stream-manifest.json",
-    "docs/schemas/stream.error.schema.json",
-    "docs/schemas/wait-for.result.schema.json",
-    "docs/schemas/session-list.result.schema.json",
-    "docs/schemas/session-terminate.result.schema.json",
-    "docs/schemas/session.error.schema.json",
-):
-    if schema_file not in package_step:
-        raise SystemExit(f"universal package is missing packaged schema {schema_file}")
+if "scripts/generate_schema_assets.py list-package-files" not in package_step:
+    raise SystemExit("package must derive all schema files from the catalogs")
 if "verify-schema-package" not in package_step:
     raise SystemExit("universal package does not verify its stream schema catalog")
 if "docs/release/command-assets.json" not in package_step:

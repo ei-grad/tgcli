@@ -35,9 +35,11 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <memory>
 #include <pthread.h>
 #include <string>
@@ -104,13 +106,19 @@ void notify_systemd_ready() {
     }
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
+    const auto path_length = std::strlen(socket_path);
+    if (path_length >= sizeof(addr.sun_path)) {
+        ::close(fd);
+        return;
+    }
     std::strncpy(addr.sun_path, socket_path, sizeof(addr.sun_path) - 1);
     if (addr.sun_path[0] == '@') {
         addr.sun_path[0] = '\0'; // abstract namespace
     }
     constexpr std::string_view ready = "READY=1";
     ::sendto(fd, ready.data(), ready.size(), 0, reinterpret_cast<const sockaddr*>(&addr),
-             sizeof(addr));
+             static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + path_length +
+                                    (socket_path[0] == '@' ? 0 : 1)));
     ::close(fd);
 }
 
@@ -123,12 +131,14 @@ struct AccountPaths {
 
 bool ensure_private_tree(const std::string& directory, const paths::Environment& environment,
                          std::string& error) {
+    const auto private_root =
+        std::filesystem::path(paths::removals_state_dir(environment)).parent_path().string();
     std::string partial;
     for (std::size_t pos = 1; pos != std::string::npos;) {
         pos = directory.find('/', pos + 1);
         partial = directory.substr(0, pos);
         if (!paths::ensure_private_dir(partial, environment.uid, error)) {
-            if (partial.find("/tgcli") == std::string::npos) {
+            if (partial != private_root && !partial.starts_with(private_root + "/")) {
                 error.clear();
                 continue;
             }
@@ -265,7 +275,7 @@ int run_daemon(const std::string& account) {
         }
     };
     LogoutCoordinator logout(td, config_runtime, environment, account, config_store.path(),
-                             stop_server);
+                             stop_server, {}, idempotency->coordinator());
     RemovalJournal removal_journal(paths::removals_state_dir(environment), environment.uid);
     TdAccountRemovalRemote removal_remote(td, config_store, environment, account, kVersion,
                                           environment_value("TGCLI_API_ID"),

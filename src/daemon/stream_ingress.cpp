@@ -6,6 +6,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -1313,7 +1314,12 @@ StreamIngressHub::terminal_snapshot(const StreamIngressReservation& reservation)
         return std::nullopt;
     }
     const auto& slot = impl_->slots[reservation.index_];
-    if (!ready_cause(slot.terminal_cause.load(std::memory_order_acquire))) {
+    auto cause = slot.terminal_cause.load(std::memory_order_acquire);
+    while (cause != StreamTerminalCause::Open && !ready_cause(cause)) {
+        std::this_thread::yield();
+        cause = slot.terminal_cause.load(std::memory_order_acquire);
+    }
+    if (!ready_cause(cause)) {
         return std::nullopt;
     }
     return slot.terminal_payload;

@@ -79,6 +79,9 @@ class StreamSourceContractTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("authenticated source verified", result.stdout)
 
+    @unittest.skipUnless(
+        (TDLIB_SOURCE / ".git").exists(), "Git checkout cases run in host CI"
+    )
     def test_wrong_revision_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             checkout = self.make_checkout(pathlib.Path(temporary))
@@ -104,6 +107,9 @@ class StreamSourceContractTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("wrong revision", result.stderr)
 
+    @unittest.skipUnless(
+        (TDLIB_SOURCE / ".git").exists(), "Git checkout cases run in host CI"
+    )
     def test_dirty_and_hidden_corruption_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             checkout = self.make_checkout(pathlib.Path(temporary))
@@ -130,6 +136,20 @@ class StreamSourceContractTest(unittest.TestCase):
             corrupt = self.run_verifier("--tdlib-source", os.fspath(checkout))
             self.assertNotEqual(corrupt.returncode, 0)
             self.assertIn("digest differs", corrupt.stderr)
+
+    @unittest.skipUnless(
+        os.environ.get("TGCLI_RELEASE_ARCHIVE_MODE") == "1",
+        "archive integrity runs in the offline release build",
+    )
+    def test_changed_archive_tree_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = pathlib.Path(temporary) / "tdlib"
+            shutil.copytree(TDLIB_SOURCE, source)
+            target = source / PINNED_FILES[0]
+            target.write_bytes(target.read_bytes() + b"\ncorrupt\n")
+            result = self.run_verifier("--tdlib-source", os.fspath(source))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("archive tree differs", result.stderr)
 
     def test_symlink_source_argument_is_rejected_before_canonicalization(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

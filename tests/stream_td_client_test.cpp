@@ -287,6 +287,57 @@ TEST_CASE("generation observer is installed before current-state send and preced
     client.unsubscribe_updates(subscription);
 }
 
+TEST_CASE("late auth query Closed cannot revoke an accepted Ready update",
+          "[core][lifecycle][fake-boundary]") {
+    auto runtime = std::make_unique<ScriptedTdRuntime>();
+    auto* scripted = runtime.get();
+    TdClient client(std::move(runtime));
+    REQUIRE(scripted->wait_for_sent(1));
+    const auto generation = scripted->clients().front();
+    scripted->push_update(generation, {}, AuthStateData{AuthState::Ready});
+    REQUIRE(eventually([&] { return client.auth_state()->data.state == AuthState::Ready; }));
+    std::atomic<bool> initial_response_completed = false;
+    const auto completion = client.subscribe_response_completions(
+        [&](std::uint64_t) { initial_response_completed.store(true, std::memory_order_release); });
+    scripted->push_response(generation, 1, {}, AuthStateData{AuthState::Closed});
+    REQUIRE(eventually([&] { return initial_response_completed.load(std::memory_order_acquire); }));
+    client.unsubscribe_response_completions(completion);
+    auto response = client.get_me(client.auth_state());
+    REQUIRE(scripted->wait_for_sent(2));
+    const auto query_id = scripted->sent_functions().back().query_id;
+    TdUserSummary user{};
+    user.id = 42;
+    scripted->push_response(generation, query_id, TdValue::from(std::move(user)));
+    REQUIRE(response.wait_for(2s) == std::future_status::ready);
+    REQUIRE(response.get().get_if<TdUserSummary>() != nullptr);
+    CHECK(client.auth_state()->data.state == AuthState::Ready);
+    CHECK(scripted->clients().size() == 1);
+}
+
+TEST_CASE("a throwing update subscriber revokes the client and releases pending requests",
+          "[core][lifecycle][fake-boundary]") {
+    auto runtime = std::make_unique<ScriptedTdRuntime>();
+    auto* scripted = runtime.get();
+    TdClient client(std::move(runtime));
+    REQUIRE(scripted->wait_for_sent(1));
+    const auto generation = scripted->clients().front();
+    scripted->push_response(generation, 1, {}, AuthStateData{AuthState::Ready});
+    REQUIRE(eventually([&] { return client.auth_state()->data.state == AuthState::Ready; }));
+    const auto authorization = client.auth_state();
+    auto pending = client.get_me(authorization);
+    REQUIRE(scripted->wait_for_sent(2));
+    client.subscribe_updates([](const TdValue&) { throw std::runtime_error("subscriber failed"); });
+    scripted->push_update(generation,
+                          TdValue::from(TdUpdateChatTitle{.chat_id = -1001, .title = "changed"}));
+    REQUIRE(pending.wait_for(2s) == std::future_status::ready);
+    CHECK_THROWS_AS(pending.get(), std::runtime_error);
+    REQUIRE(eventually([&] { return !client.auth_state(); }));
+    auto rejected = client.get_me(authorization);
+    REQUIRE(rejected.wait_for(0s) == std::future_status::ready);
+    CHECK_THROWS_AS(rejected.get(), std::runtime_error);
+    CHECK_FALSE(client.close_until(std::chrono::steady_clock::now() + 1s));
+}
+
 TEST_CASE("every generation reserves auth query one and current-state query two without observer",
           "[core][td-runtime][bootstrap][fake-boundary]") {
     auto runtime = std::make_unique<ScriptedTdRuntime>();

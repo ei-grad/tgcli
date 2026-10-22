@@ -668,11 +668,11 @@ class FixedStreamNormalizer::Impl {
     explicit Impl(StreamReceiveSink* sink_value, detail::StreamStatusPublishProbe probe_value)
         : sink(sink_value), chats(std::make_unique<ChatRecord[]>(kStreamMetadataChats)),
           entities(std::make_unique<EntityRecord[]>(kStreamMetadataEntities)),
-          metadata_arena(std::make_unique<char[]>(kStreamMetadataBytes)),
+          metadata_arena(std::make_unique_for_overwrite<char[]>(kStreamMetadataBytes)),
           bootstrap(std::make_unique<Buffered[]>(kStreamMetadataBootstrapItems)),
-          bootstrap_arena(std::make_unique<char[]>(kBootstrapPhysicalBytes)),
+          bootstrap_arena(std::make_unique_for_overwrite<char[]>(kBootstrapPhysicalBytes)),
           candidates(std::make_unique<Candidate[]>(kStreamMetadataOrderItems)),
-          order_arena(std::make_unique<char[]>(kStreamMetadataOrderBytes)),
+          order_arena(std::make_unique_for_overwrite<char[]>(kStreamMetadataOrderBytes)),
           scratch(std::make_unique<char[]>(kStreamMetadataItemBytes)), status_probe(probe_value),
           status_revision(probe_value.initial_revision) {}
 

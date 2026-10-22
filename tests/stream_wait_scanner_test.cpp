@@ -135,6 +135,29 @@ struct PublicationGate {
 
 } // namespace
 
+TEST_CASE("wait history scanner terminates a mismatched published projection",
+          "[stream][wait-scanner]") {
+    SessionFixture fixture;
+    auto worker = testing::RequestSessionTestAccess::stream_worker(fixture.session);
+    std::size_t history_calls = 0;
+    auto scan = scan_wait_history(
+        fixture.session, worker,
+        {.chat_id = -1002,
+         .after = 1,
+         .matcher = StreamMessageMatcher{},
+         .start_history =
+             [&](const StreamHistoryRequest&) {
+                 ++history_calls;
+                 return ready(tgcli::core::TdValue::from(tgcli::core::TdMessages{}));
+             },
+         .hooks = nullptr});
+    CHECK_FALSE(scan.state);
+    CHECK(history_calls == 0);
+    const auto terminal = worker.terminal_snapshot();
+    REQUIRE(terminal);
+    CHECK(terminal->cause == StreamTerminalCause::Internal);
+}
+
 TEST_CASE("wait history scanner uses exact local tuples and continues short pages",
           "[stream][wait-scanner]") {
     SessionFixture fixture;

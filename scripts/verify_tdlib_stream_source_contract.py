@@ -9,6 +9,8 @@ import stat
 import subprocess
 import sys
 
+from tdlib_source_identity import verify_release_archive
+
 
 class VerificationError(RuntimeError):
     pass
@@ -249,24 +251,25 @@ def verify_source_file(
 
 def verify_checkout(source_argument: pathlib.Path, fragments: dict[str, bytes]) -> None:
     source = safe_directory(source_argument, "TDLib source argument")
-    require(
-        pathlib.Path(git_output(source, "rev-parse", "--show-toplevel")).resolve()
-        == source,
-        "TDLib source argument is not the checkout root",
-    )
-    require(
-        git_output(source, "rev-parse", "--verify", "HEAD^{commit}")
-        == EXPECTED_COMPONENT["immutable_ref"],
-        "TDLib checkout is at the wrong revision",
-    )
-    require(
-        git_output(source, "rev-parse", "HEAD^{tree}") == EXPECTED_GIT_TREE,
-        "TDLib checkout tree differs",
-    )
-    require(
-        not git_output(source, "status", "--porcelain", "--untracked-files=all"),
-        "TDLib checkout has tracked or untracked changes",
-    )
+    if not verify_release_archive(source):
+        require(
+            pathlib.Path(git_output(source, "rev-parse", "--show-toplevel")).resolve()
+            == source,
+            "TDLib source argument is not the checkout root",
+        )
+        require(
+            git_output(source, "rev-parse", "--verify", "HEAD^{commit}")
+            == EXPECTED_COMPONENT["immutable_ref"],
+            "TDLib checkout is at the wrong revision",
+        )
+        require(
+            git_output(source, "rev-parse", "HEAD^{tree}") == EXPECTED_GIT_TREE,
+            "TDLib checkout tree differs",
+        )
+        require(
+            not git_output(source, "status", "--porcelain", "--untracked-files=all"),
+            "TDLib checkout has tracked or untracked changes",
+        )
     for assertion_id, fragment in fragments.items():
         expected = EXPECTED_ASSERTIONS[assertion_id]
         source_file = verify_source_file(
@@ -309,7 +312,7 @@ def main() -> int:
             return 0
         require(arguments.tdlib_source is not None, "--tdlib-source is required")
         verify_checkout(arguments.tdlib_source, fragments)
-    except (OSError, UnicodeError, VerificationError) as error:
+    except (OSError, UnicodeError, ValueError, VerificationError) as error:
         print(
             f"TDLib stream source contract verification failed: {error}",
             file=sys.stderr,

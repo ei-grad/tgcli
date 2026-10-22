@@ -196,6 +196,12 @@ class FakeRaw final {
         return runtime_->sent_functions().back().query_id;
     }
 
+    std::uint64_t hold_raw_write() {
+        wait_for(tgcli::core::TdFunctionKind::RawWrite);
+        ++sent_count_;
+        return last_query_id();
+    }
+
     void finish_query(std::uint64_t query_id, tgcli::core::TdValue value) {
         runtime_->push_response(client_id_, query_id, std::move(value));
     }
@@ -349,6 +355,42 @@ TEST_CASE("raw write persists hash-only audit before dispatch and canonical succ
     CHECK(bytes.find("raw_response_received") < bytes.find("raw_outcome"));
 }
 
+TEST_CASE("raw queued audit admission expires without creating another invocation",
+          "[raw][command][audit][deadline]") {
+    FakeRaw fake;
+    auto first = raw_request(
+        R"({"@type":"toggleChatIsMarkedAsUnread","chat_id":-1001,"is_marked_as_unread":true})");
+    first.context.write_authority = tgcli::proto::WriteAuthority::Grant;
+    auto pending = fake.dispatch(std::move(first), write_admission());
+    fake.respond_me();
+    fake.respond_chat();
+    const auto first_query = fake.hold_raw_write();
+
+    auto second = raw_request(
+        R"({"@type":"toggleChatIsMarkedAsUnread","chat_id":-1001,"is_marked_as_unread":false})");
+    second.context.write_authority = tgcli::proto::WriteAuthority::Grant;
+    second.context.timeout_seconds = 0.2;
+    auto queued = fake.dispatch(std::move(second), write_admission());
+    fake.respond_me();
+    fake.respond_chat();
+    REQUIRE(queued.wait_for(2s) == std::future_status::ready);
+    const auto expired = queued.get();
+    REQUIRE(expired.error);
+    CHECK((*expired.error)["error"]["code"] == "TIMEOUT");
+    CHECK(fake.sent_count() == 6);
+    std::ifstream input(fake.state_root() + "/raw-audit-v3.jsonl");
+    std::size_t records = 0;
+    for (std::string line; std::getline(input, line);) {
+        ++records;
+    }
+    CHECK(records == 2);
+
+    td::td_api::object_ptr<td::td_api::Object> result = td::td_api::make_object<td::td_api::ok>();
+    fake.finish_query(first_query, tgcli::core::TdValue::from(std::move(result)));
+    REQUIRE(pending.get().result);
+    CHECK(fake.sent_count() == 6);
+}
+
 TEST_CASE("raw audited malformed native result seals unexpected response without resend",
           "[raw][command][audit][malformed][recovery]") {
     FakeRaw fake;
@@ -358,10 +400,17 @@ TEST_CASE("raw audited malformed native result seals unexpected response without
     auto pending = fake.dispatch(std::move(request), write_admission());
     fake.respond_me();
     fake.respond_chat();
-    fake.respond_raw_write(td::td_api::make_object<td::td_api::forumTopicInfo>(
-        -1001, 7, std::string("\xff", 1), td::td_api::make_object<td::td_api::forumTopicIcon>(1, 0),
-        1, td::td_api::make_object<td::td_api::messageSenderUser>(42), false, true, false, false,
-        false));
+    SECTION("declared result with invalid UTF-8") {
+        fake.respond_raw_write(td::td_api::make_object<td::td_api::forumTopicInfo>(
+            -1001, 7, std::string("\xff", 1),
+            td::td_api::make_object<td::td_api::forumTopicIcon>(1, 0), 1,
+            td::td_api::make_object<td::td_api::messageSenderUser>(42), false, true, false, false,
+            false));
+    }
+    SECTION("TD error with invalid UTF-8") {
+        fake.respond_raw_write(
+            td::td_api::make_object<td::td_api::error>(400, std::string("\xff", 1)));
+    }
     const auto outcome = pending.get();
     REQUIRE(outcome.error);
     CHECK((*outcome.error)["error"]["code"] == "INTERNAL");

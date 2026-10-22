@@ -14,11 +14,12 @@ option(TGCLI_SYSTEM_TDLIB
     "Use a prebuilt tdlib prefix (scripts/build-tdlib.sh) instead of building via FetchContent"
     OFF)
 option(TGCLI_BUILD_TESTS "Build tests" ON)
+option(TGCLI_COMMAND_ASSET_TESTS "Run Node-based command asset tests" ON)
 option(TGCLI_WERROR "Treat compiler warnings as errors" OFF)
 set(TGCLI_TDLIB_SOURCE "" CACHE PATH
     "Authenticated checkout of the pinned TDLib source used by source-contract tests")
 
-find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 
 # These exact source commits are mirrored in release/dependencies.lock.json.
 # A TDLib bump is a contract-change-class PR (REVIEW.md §7).
@@ -169,6 +170,8 @@ target_include_directories(tgcli_common INTERFACE
 target_compile_options(tgcli_common INTERFACE
     -Wall -Wextra -Wpedantic
     $<$<BOOL:${TGCLI_WERROR}>:-Werror>)
+include(cmake/AtomicDependency.cmake)
+tgcli_link_atomic_runtime(tgcli_common)
 
 file(GLOB TGCLI_SCHEMA_ASSET_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/docs/schemas/*.json")
@@ -325,6 +328,10 @@ add_dependencies(tgcli_cli tgcli_version_header)
 
 add_executable(tgcli
     src/main.cpp)
+set(TGCLI_LINK_MAP "" CACHE FILEPATH "Write the tgcli executable's linker map here")
+if(TGCLI_LINK_MAP)
+    target_link_options(tgcli PRIVATE "-Wl,-Map,${TGCLI_LINK_MAP}")
+endif()
 target_link_libraries(tgcli
     PRIVATE tgcli_cli tgcli_daemon tgcli_schema CLI11::CLI11)
 

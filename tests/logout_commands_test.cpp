@@ -1527,7 +1527,7 @@ TEST_CASE("logout maps pre-transition TD errors and post-send timeout without cl
         const auto sent = logout.runtime().sent_functions();
         logout.runtime().push_response(
             logout.first(), sent[1].query_id,
-            core::TdValue::from(core::TdError{429, "retry after 17 seconds"}));
+            core::TdValue::from(core::TdError{429, "error 429: retry after 17 seconds"}));
         const auto result = outcome.get();
         REQUIRE(result.error);
         CHECK(result.exit_code == kRateLimited);

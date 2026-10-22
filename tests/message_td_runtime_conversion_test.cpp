@@ -11,6 +11,18 @@
 using namespace tgcli::core;
 namespace td_api = td::td_api;
 
+TEST_CASE("production user full info accepts the absent bio returned for bots",
+          "[m2-long-read][chat-info][core][tdlib][td-runtime-converter]") {
+    auto full = td_api::make_object<td_api::userFullInfo>();
+    full->bot_info_ = td_api::make_object<td_api::botInfo>();
+    td_api::object_ptr<td_api::Object> native = std::move(full);
+    auto converted = detail::convert_production_direct_response_for_test(
+        TdFunctionKind::GetUserFullInfo, TdValue::from(std::move(native)));
+    const auto* result = converted.get_if<TdUserFullInfo>();
+    REQUIRE(result != nullptr);
+    CHECK(result->description.empty());
+}
+
 TEST_CASE("production messages conversion retains exact null positions and message fields",
           "[msg][core][tdlib][td-runtime-converter]") {
     auto message = td_api::make_object<td_api::message>();

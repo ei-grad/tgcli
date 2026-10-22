@@ -1,0 +1,4 @@
+account: main
+daemon:  bypassed (--no-daemon)
+tdlib:   1.8.65
+auth:    ready

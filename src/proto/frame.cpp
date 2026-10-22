@@ -297,7 +297,11 @@ IdempotencyValidation validate_idempotency(const Request& request) {
         return IdempotencyValidation::DryRun;
     }
     if (!m3_operation_for_command(request.command)) {
-        return IdempotencyValidation::UnsupportedOperation;
+        const auto operation = m6_operation_for_command(request.command);
+        const auto* identity = operation ? m6_operation_identity(*operation) : nullptr;
+        if (identity == nullptr || !identity->idempotent) {
+            return IdempotencyValidation::UnsupportedOperation;
+        }
     }
     return IdempotencyValidation::Valid;
 }

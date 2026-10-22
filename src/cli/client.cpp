@@ -79,11 +79,6 @@ bool is_daemon_control_command(const std::vector<std::string>& command) {
     return key == "daemon status" || key == "daemon stop" || key == "daemon restart";
 }
 
-bool is_stream_command(const std::vector<std::string>& command) {
-    return command == std::vector<std::string>{"listen"} ||
-           command == std::vector<std::string>{"wait-for"};
-}
-
 StreamOutputStatus write_stream_stdout(std::string_view line) {
     errno = 0;
     const auto written = std::fwrite(line.data(), 1, line.size(), stdout);
@@ -179,10 +174,12 @@ class FrameRenderer {
             if (outcome != daemon::DeliveryOutcome::Complete) {
                 return outcome;
             }
-        } else if (json_) {
-            std::fputs((data.dump() + "\n").c_str(), stdout);
         } else {
-            std::fputs(render_human(command_, data).c_str(), stdout);
+            const auto outcome =
+                write_stream_line(json_ ? data.dump() + '\n' : render_human(command_, data));
+            if (outcome != daemon::DeliveryOutcome::Complete) {
+                return outcome;
+            }
         }
         exit_code_ = kOk;
         done_ = true;
@@ -497,7 +494,8 @@ std::string current_exe_path() {
 #endif
 }
 
-[[noreturn]] void run_spawn_child(const std::string& account, const std::string& executable) {
+[[noreturn]] void run_spawn_child(const std::string& account, const std::string& executable,
+                                  long maximum_descriptor) {
     const pid_t grandchild = ::fork();
     if (grandchild != 0) {
         ::_exit(grandchild < 0 ? 1 : 0);
@@ -511,6 +509,12 @@ std::string current_exe_path() {
         if (devnull > STDERR_FILENO) {
             ::close(devnull);
         }
+    }
+    if (::chdir("/") != 0) {
+        ::_exit(127);
+    }
+    for (long descriptor = STDERR_FILENO + 1; descriptor < maximum_descriptor; ++descriptor) {
+        ::close(static_cast<int>(descriptor));
     }
     ::execl(executable.c_str(), "tgcli", "daemon", "run", "--account", account.c_str(),
             static_cast<char*>(nullptr));
@@ -552,13 +556,18 @@ bool spawn_daemon(const std::string& account, const std::string& executable, Dea
         error = "cannot determine executable path for daemon re-exec";
         return false;
     }
+    const long maximum_descriptor = ::sysconf(_SC_OPEN_MAX);
+    if (maximum_descriptor <= 0 || maximum_descriptor > std::numeric_limits<int>::max()) {
+        error = "cannot determine descriptor limit for daemon spawn";
+        return false;
+    }
     const pid_t child = ::fork();
     if (child < 0) {
         error = std::string("fork: ") + std::strerror(errno);
         return false;
     }
     if (child == 0) {
-        run_spawn_child(account, exe);
+        run_spawn_child(account, exe, maximum_descriptor);
     }
     return wait_for_spawn_handoff(child, deadline, error);
 }
@@ -1012,6 +1021,9 @@ bool wait_for_old_daemon_shutdown(RestartTarget& target, const std::string& sock
     return false;
 }
 
+bool request_out_of_band_stop(RestartTarget& target, const std::string& socket_path, uid_t uid,
+                              Deadline deadline, std::string& error);
+
 bool request_binary_mismatched_stop(int fd, proto::FrameReader& reader, const std::string& account,
                                     RestartTarget& target, const std::string& socket_path,
                                     uid_t uid, Deadline deadline, std::string& error) {
@@ -1021,9 +1033,14 @@ bool request_binary_mismatched_stop(int fd, proto::FrameReader& reader, const st
     stop_request.context.cwd = "/";
     std::string io_error;
     if (proto::write_frame_until(fd, stop_request, deadline, io_error)) {
-        // Drain until EOF; the old daemon may speak an older frame dialect, so
-        // nothing here is interpreted.
-        while (reader.read_line_until(deadline, io_error)) {
+        // A recognized rejection can use the frozen stop surface immediately;
+        // unknown historical response dialects are drained until EOF.
+        while (auto line = reader.read_line_until(deadline, io_error)) {
+            std::string parse_error;
+            auto frame = proto::parse(std::move(*line), parse_error);
+            if (frame && std::holds_alternative<proto::Error>(*frame)) {
+                return request_out_of_band_stop(target, socket_path, uid, deadline, error);
+            }
         }
     }
     std::string shutdown_error;
@@ -1097,7 +1114,7 @@ bool request_compatible_stop(int fd, proto::FrameReader& reader, const std::stri
     }
     const auto response = read_compatible_stop_response(reader, stop_request.id, deadline, error);
     if (response == CompatibleStopResponse::Failed) {
-        return false;
+        return request_out_of_band_stop(target, socket_path, uid, deadline, error);
     }
     if (response == CompatibleStopResponse::Lost) {
         std::string exchange_error = std::move(error);
@@ -1209,6 +1226,26 @@ void handle_challenge(int fd, const proto::Request& request, ChallengePrompt& pr
     }
 }
 
+bool valid_response_for_request(const proto::Frame& frame, std::uint64_t request_id) {
+    return std::visit(
+        [request_id](const auto& response) {
+            using T = std::decay_t<decltype(response)>;
+            if constexpr (std::is_same_v<T, proto::Error>) {
+                return response.id == request_id && response.exit_code >= kGeneric &&
+                       response.exit_code <= kTimeout;
+            } else if constexpr (std::is_same_v<T, proto::RawResult>) {
+                return response.id() == request_id;
+            } else if constexpr (std::is_same_v<T, proto::Item> ||
+                                 std::is_same_v<T, proto::Progress> ||
+                                 std::is_same_v<T, proto::Result> ||
+                                 std::is_same_v<T, proto::Challenge>) {
+                return response.id == request_id;
+            }
+            return false;
+        },
+        frame);
+}
+
 // Sends the request and renders response frames until the terminal one.
 int exchange(int fd, proto::FrameReader& reader, const proto::Request& request,
              const RunOptions& options, ChallengePrompt& prompt) {
@@ -1230,6 +1267,10 @@ int exchange(int fd, proto::FrameReader& reader, const proto::Request& request,
         const auto frame = proto::parse(std::move(*line), parse_error);
         if (!frame) {
             print_error("GENERIC", "malformed frame from daemon: " + parse_error, json::object());
+            return kGeneric;
+        }
+        if (!valid_response_for_request(*frame, request.id)) {
+            print_error("GENERIC", "unexpected response from daemon", json::object());
             return kGeneric;
         }
         auto delivery = daemon::DeliveryOutcome::Complete;
@@ -1649,6 +1690,9 @@ int run_daemon_status(const RunOptions& options, const paths::Environment& env,
     Session session;
     std::unique_ptr<proto::FrameReader> reader;
     auto probe = probe_daemon_surface(options.account, env, socket_path, deadline, session, reader);
+    while (probe.state == SurfaceState::Starting && sleep_until_retry(deadline)) {
+        probe = probe_daemon_surface(options.account, env, socket_path, deadline, session, reader);
+    }
     if (probe.state == SurfaceState::Absent) {
         FrameRenderer renderer("daemon status", options.json);
         renderer.on_result(
@@ -1830,7 +1874,16 @@ int run_routed_command(const proto::Request& request, const RunOptions& options,
         return kGeneric;
     }
     const bool is_doctor = command_key(request.command) == "doctor";
-    const Deadline deadline = std::chrono::steady_clock::now() + options.restart_timeout;
+    auto deadline = std::chrono::steady_clock::now() + options.restart_timeout;
+    if (request.context.timeout_seconds) {
+        const auto request_limit = daemon_control_deadline(request, options);
+        if (!request_limit) {
+            print_error("USAGE", "invalid request timeout",
+                        {{"argument", "--timeout"}, {"reason", "invalid_argument"}});
+            return kUsage;
+        }
+        deadline = std::min(deadline, *request_limit);
+    }
     const bool local_removal_recovery =
         account_removal && can_fallback_to_local_removal_recovery(request, environment);
 
@@ -1915,7 +1968,7 @@ int run_command(const proto::Request& request, const RunOptions& options) {
     }
     TerminalPrompt terminal_prompt;
     ChallengePrompt& prompt = options.prompt != nullptr ? *options.prompt : terminal_prompt;
-    const ScopedSigpipeIgnore ignore_sigpipe(is_stream_command(request.command));
+    const ScopedSigpipeIgnore ignore_sigpipe(true);
     if (request.command == std::vector<std::string>{"logout"} && request.context.dry_run) {
         return run_logout_dry_run(request, options);
     }

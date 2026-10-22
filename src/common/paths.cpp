@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <stdexcept>
 #include <string_view>
 #include <sys/socket.h>
@@ -24,6 +25,10 @@ std::optional<std::string> env_value(const char* name) {
         return std::nullopt;
     }
     return std::string(value);
+}
+
+std::string home_path(const Environment& environment, std::string_view suffix) {
+    return environment.home + (environment.home.ends_with('/') ? "" : "/") + std::string(suffix);
 }
 
 SocketIdentity socket_identity(const struct stat& st) {
@@ -187,24 +192,24 @@ std::optional<std::string> control_socket_path(const std::string& account, const
 }
 
 std::string config_file(const Environment& env) {
-    const std::string base = env.xdg_config_home.value_or(env.home + "/.config");
+    const std::string base = env.xdg_config_home.value_or(home_path(env, ".config"));
     return base + "/" + namespace_name(env) + "/config.toml";
 }
 
 std::string config_lock_file(const Environment& env) {
-    const std::string base = env.xdg_config_home.value_or(env.home + "/.config");
+    const std::string base = env.xdg_config_home.value_or(home_path(env, ".config"));
     return base + "/" + namespace_name(env) + "/config.lock";
 }
 
 std::string account_data_dir(const std::string& account, const Environment& env) {
     require_valid_account_name(account);
-    const std::string base = env.xdg_data_home.value_or(env.home + "/.local/share");
+    const std::string base = env.xdg_data_home.value_or(home_path(env, ".local/share"));
     return base + "/" + namespace_name(env) + "/accounts/" + account;
 }
 
 std::string account_state_dir(const std::string& account, const Environment& env) {
     require_valid_account_name(account);
-    const std::string base = env.xdg_state_home.value_or(env.home + "/.local/state");
+    const std::string base = env.xdg_state_home.value_or(home_path(env, ".local/state"));
     return base + "/" + namespace_name(env) + "/accounts/" + account;
 }
 
@@ -213,7 +218,7 @@ std::string tdlib_log_file(const std::string& account, const Environment& env) {
 }
 
 std::string removals_state_dir(const Environment& env) {
-    const std::string base = env.xdg_state_home.value_or(env.home + "/.local/state");
+    const std::string base = env.xdg_state_home.value_or(home_path(env, ".local/state"));
     return base + "/" + namespace_name(env) + "/removals";
 }
 
@@ -223,6 +228,50 @@ bool ensure_private_dir(const std::string& dir, uid_t uid, std::string& error) {
         return false;
     }
     return validate_private_dir(dir, uid, error);
+}
+
+bool ensure_directory_parents(const std::string& directory, std::string& error) {
+    if (directory.empty() || directory.front() != '/' ||
+        directory.find('\0') != std::string::npos) {
+        error = "directory must be an absolute path";
+        return false;
+    }
+    int current = ::open("/", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (current < 0) {
+        error = "cannot open filesystem root";
+        return false;
+    }
+    for (std::size_t start = 1; start < directory.size();) {
+        const auto end = directory.find('/', start);
+        if (end == std::string::npos) {
+            break;
+        }
+        const auto component = directory.substr(start, end - start);
+        if (component.empty() || component == "." || component == "..") {
+            ::close(current);
+            error = "directory has a noncanonical parent component";
+            return false;
+        }
+        int next =
+            ::openat(current, component.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (next < 0 && errno == ENOENT) {
+            if ((::mkdirat(current, component.c_str(), 0700) == 0 || errno == EEXIST) &&
+                ::fsync(current) == 0) {
+                next = ::openat(current, component.c_str(),
+                                O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+            }
+        }
+        if (next < 0) {
+            error = "cannot create directory parent: " + std::string(std::strerror(errno));
+            ::close(current);
+            return false;
+        }
+        ::close(current);
+        current = next;
+        start = end + 1;
+    }
+    ::close(current);
+    return true;
 }
 
 bool validate_private_dir(const std::string& dir, uid_t uid, std::string& error) {

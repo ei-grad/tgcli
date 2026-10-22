@@ -44,6 +44,7 @@ struct LogoutAuditInspection {
     LogoutAuditInspectionStatus status = LogoutAuditInspectionStatus::Clean;
     std::optional<IncompleteLogoutAudit> incomplete;
     LogoutAuditFailure failure;
+    bool has_open_account_write = false;
 };
 
 using LogoutAuditDurableObserver = std::function<void()>;

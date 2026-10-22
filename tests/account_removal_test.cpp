@@ -162,7 +162,13 @@ class FakeRemote final : public AccountRemovalRemote {
         return close_failure;
     }
 
+    [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>>
+    authorization_identity() const override {
+        return authorization;
+    }
+
     Proof proof = Proof::NotPresent;
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> authorization;
     std::optional<RemovalOperationError> close_failure;
     int proof_calls = 0;
     int close_calls = 0;
@@ -401,6 +407,7 @@ TEST_CASE("interactive confirmation binds the exact plan and denial writes no jo
     const auto store = temp.store();
     auto journal = temp.journal();
     FakeRemote remote;
+    remote.authorization = std::pair<std::uint64_t, std::uint64_t>{7, 9};
     AccountRemovalCoordinator coordinator(store, journal, temp.environment(), "work", remote, {},
                                           deterministic_hooks());
     auto value = request();
@@ -410,6 +417,8 @@ TEST_CASE("interactive confirmation binds the exact plan and denial writes no jo
     REQUIRE(terminal.error);
     CHECK(terminal.error->code == "CONFIRMATION_REQUIRED");
     REQUIRE(terminal.challenge);
+    CHECK((*terminal.challenge)["client_generation"] == 7);
+    CHECK((*terminal.challenge)["auth_sequence"] == 9);
     CHECK((*terminal.challenge)["details"]["target"] == terminal.error->details["target"]);
     CHECK_FALSE(std::filesystem::exists(journal.directory()));
 

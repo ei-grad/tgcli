@@ -295,7 +295,7 @@ TEST_CASE("request context nullables round-trip as null", "[proto]") {
     CHECK_FALSE(parsed.context.idempotency_key.has_value());
 }
 
-TEST_CASE("idempotency keys use one exact grammar and the closed 17-operation allowlist",
+TEST_CASE("idempotency keys use one exact grammar and the declared operation allowlist",
           "[proto][protocol-v3][idempotency]") {
     for (const auto& key : {std::string("A"), std::string("a.b_c:d-e"), std::string(128, '9')}) {
         INFO(key);
@@ -311,6 +311,18 @@ TEST_CASE("idempotency keys use one exact grammar and the closed 17-operation al
             CHECK(std::get<Request>(*parsed).context.idempotency_key == key);
             REQUIRE(m3_operation_for_command(request.command));
             CHECK(*m3_operation_for_command(request.command) == identity.operation);
+        }
+    }
+
+    for (const auto& identity : m6_operation_identities()) {
+        auto request = make_request();
+        request.command = command_parts(identity.command_path);
+        request.context.idempotency_key = "m6-key";
+        INFO(identity.command_path);
+        if (identity.idempotent) {
+            CHECK(std::get<Request>(round_trip(request)).context.idempotency_key == "m6-key");
+        } else {
+            CHECK_THROWS_AS(serialize(request), std::invalid_argument);
         }
     }
 
@@ -824,6 +836,36 @@ TEST_CASE("secret frame buffers are zeroed across serialization transport and pa
     CHECK(std::ranges::any_of(observations, [](const Observation& item) {
         return item.stage == "answer_payload" && item.all_zero;
     }));
+}
+
+TEST_CASE("frame reader preserves batched lines and partial continuations", "[proto][io]") {
+    std::array<int, 2> descriptors{-1, -1};
+    REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors.data()) == 0);
+    std::string batched;
+    for (int index = 0; index < 200; ++index) {
+        batched += std::to_string(index) + '\n';
+    }
+    batched += "partial";
+    REQUIRE(::write(descriptors[0], batched.data(), batched.size()) ==
+            static_cast<ssize_t>(batched.size()));
+    FrameReader reader(descriptors[1]);
+    std::string error;
+    for (int index = 0; index < 200; ++index) {
+        const auto line = reader.read_line(error);
+        REQUIRE(line);
+        CHECK(*line == std::to_string(index));
+        CHECK(error.empty());
+    }
+    constexpr std::string_view remainder = " continuation\nlast\n";
+    REQUIRE(::write(descriptors[0], remainder.data(), remainder.size()) ==
+            static_cast<ssize_t>(remainder.size()));
+    REQUIRE(::shutdown(descriptors[0], SHUT_WR) == 0);
+    CHECK(reader.read_line(error) == "partial continuation");
+    CHECK(reader.read_line(error) == "last");
+    CHECK_FALSE(reader.read_line(error));
+    CHECK(error.empty());
+    ::close(descriptors[0]);
+    ::close(descriptors[1]);
 }
 
 TEST_CASE("invite request and admitted fact copies are wiped with their owning frame",

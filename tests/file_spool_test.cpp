@@ -343,6 +343,20 @@ TEST_CASE("file spool detects retained parent edge replacement", "[file-spool]")
     CHECK(error.kind == FileSpoolErrorKind::InputChanged);
 }
 
+TEST_CASE("file spool reports a disappeared pass-one parent edge as input changed",
+          "[file-spool]") {
+    const TempTree temp;
+    const auto parent = temp.root() / "parent";
+    const auto moved = temp.root() / "moved";
+    std::filesystem::create_directory(parent);
+    temp.write(parent / "source.bin", "payload");
+    auto hooks = mutation_hook(FileSpoolStage::BeforeSourceRevalidate,
+                               [&] { REQUIRE(::rename(parent.c_str(), moved.c_str()) == 0); });
+    const auto error =
+        require_error(prepare_spool_source((parent / "source.bin").string(), "/", {}, hooks));
+    CHECK(error.kind == FileSpoolErrorKind::InputChanged);
+}
+
 TEST_CASE("file spool maps every pass-two source discrepancy to input changed", "[file-spool]") {
     const TempTree temp;
     temp.write(temp.source(), "original");

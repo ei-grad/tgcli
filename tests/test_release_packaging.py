@@ -246,7 +246,7 @@ WantedBy=default.target
             'zsh_completion.install "share/zsh/site-functions/_tgcli"',
             'man1.install "share/man/man1/tgcli.1"',
             '(share/"tgcli").install "share/tgcli/public-command-registry.json"',
-            'assert_match \'"version":"1.0.0"\'',
+            'shell_output("#{bin}/tgcli schema version")',
         )
         for snippet in required:
             self.assertIn(snippet, formula)

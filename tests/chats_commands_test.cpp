@@ -371,6 +371,83 @@ TEST_CASE("chats cursor orders equal positions and survives a missing anchor",
     CHECK(second_outcome.result->at("next").is_null());
 }
 
+TEST_CASE("chats continues past a cached full prefix after load exhaustion",
+          "[chats][pagination][review-regression]") {
+    for (const bool unread : {false, true}) {
+        DYNAMIC_SECTION("unread filter " << unread) {
+            FakeChats fake;
+            const tgcli::daemon::ChatsCursor cursor{.version = 1,
+                                                    .operation = "chats",
+                                                    .account = "main",
+                                                    .user_id = 42,
+                                                    .limit = 1,
+                                                    .list = tgcli::core::TdChatListKind::Main,
+                                                    .folder_id = std::nullopt,
+                                                    .unread = false,
+                                                    .order = 900,
+                                                    .chat_id = 100};
+            auto future =
+                fake.dispatch(unread ? chats_request(std::nullopt, false, true, 1)
+                                     : chats_request(std::nullopt, false, false, std::nullopt,
+                                                     tgcli::daemon::encode_chats_cursor(cursor)));
+            fake.respond_me();
+            std::vector<std::int64_t> ids;
+            for (std::int64_t id = 1; id <= 100; ++id) {
+                ids.push_back(id);
+            }
+            fake.respond(tgcli::core::TdFunctionKind::GetChats,
+                         tgcli::core::TdChats{.chat_ids = ids});
+            for (const auto id : ids) {
+                fake.respond(tgcli::core::TdFunctionKind::GetChat,
+                             chat(id, 1000 - id, main_list()));
+            }
+            fake.respond(tgcli::core::TdFunctionKind::LoadChats,
+                         tgcli::core::TdError{404, "All chats already loaded"});
+            ids.push_back(101);
+            fake.respond(tgcli::core::TdFunctionKind::GetChats,
+                         tgcli::core::TdChats{.chat_ids = ids});
+            for (const auto id : ids) {
+                fake.respond(tgcli::core::TdFunctionKind::GetChat,
+                             chat(id, 1000 - id, main_list(), id == 101));
+            }
+            const auto outcome = future.get();
+            REQUIRE(outcome.result);
+            REQUIRE(outcome.result->at("items").size() == 1);
+            CHECK(outcome.result->at("items").front().at("id") == 101);
+            CHECK_THAT(*outcome.result,
+                       tgcli::test::matches_json_schema("chats.result.schema.json"));
+        }
+    }
+}
+
+TEST_CASE("unread includes the tail of an already loaded dialog list",
+          "[unread][contract][review-regression]") {
+    FakeChats fake;
+    auto future = fake.dispatch(unread_request());
+    fake.respond_me();
+    std::vector<std::int64_t> ids;
+    for (std::int64_t id = 1; id <= 100; ++id) {
+        ids.push_back(id);
+    }
+    fake.respond(tgcli::core::TdFunctionKind::GetChats, tgcli::core::TdChats{.chat_ids = ids});
+    fake.respond(tgcli::core::TdFunctionKind::LoadChats,
+                 tgcli::core::TdError{404, "All chats already loaded"});
+    ids.push_back(101);
+    fake.respond(tgcli::core::TdFunctionKind::GetChats, tgcli::core::TdChats{.chat_ids = ids});
+    fake.respond(tgcli::core::TdFunctionKind::GetChats, tgcli::core::TdChats{.chat_ids = {}});
+    fake.respond(tgcli::core::TdFunctionKind::LoadChats,
+                 tgcli::core::TdError{404, "All chats already loaded"});
+    for (const auto id : ids) {
+        fake.respond(tgcli::core::TdFunctionKind::GetChat,
+                     chat(id, 1000 - id, main_list(), id == 101));
+    }
+    const auto outcome = future.get();
+    REQUIRE(outcome.result);
+    REQUIRE(outcome.result->at("items").size() == 1);
+    CHECK(outcome.result->at("items").front().at("id") == 101);
+    CHECK_THAT(*outcome.result, tgcli::test::matches_json_schema("unread.result.schema.json"));
+}
+
 TEST_CASE("chats covers archive scope and skips secret chats without ending the page",
           "[chats][lists]") {
     SECTION("archive reaches documented end") {

@@ -61,7 +61,7 @@ _tgcli_complete() {
       topic) candidates='close create edit list reopen' ;;
       chats) candidates='--account --json --timeout --cursor --verbose -v --no-daemon --no-color --folder --archived --unread -n' ;;
       completion) candidates='bash zsh fish --verbose -v --no-daemon --no-color' ;;
-      doctor) candidates='--json --verbose -v --no-daemon --no-color' ;;
+      doctor) candidates='--account --json --timeout --verbose -v --no-daemon --no-color' ;;
       download) candidates='--account --json --timeout --verbose -v --no-daemon --no-color -O' ;;
       fetch) candidates='--account --json --timeout --verbose -v --no-daemon --no-color --limit --all --since' ;;
       history) candidates='--account --json --timeout --cursor --verbose -v --no-daemon --no-color -n --before --since --until --topic --local' ;;
@@ -84,7 +84,7 @@ _tgcli_complete() {
     case "$key" in
       account\ add) candidates='--json --verbose -v --no-color' ;;
       account\ list) candidates='--json --verbose -v --no-color' ;;
-      account\ remove) candidates='--json --verbose -v --no-color --keep-session --reassign-default --yes' ;;
+      account\ remove) candidates='--account --json --allow-write --dry-run --yes --timeout --verbose -v --no-daemon --no-color --keep-session --reassign-default' ;;
       account\ show) candidates='--json --verbose -v --no-color' ;;
       account\ use) candidates='--json --verbose -v --no-color' ;;
       chat\ archive) candidates='--account --json --allow-write --dry-run --timeout --idempotency-key --verbose -v --no-daemon --no-color' ;;
@@ -116,11 +116,11 @@ _tgcli_complete() {
       contact\ remove) candidates='--account --json --allow-write --dry-run --timeout --idempotency-key --verbose -v --no-daemon --no-color' ;;
       contact\ search) candidates='--account --json --timeout --verbose -v --no-daemon --no-color' ;;
       contact\ unblock) candidates='--account --json --allow-write --dry-run --timeout --idempotency-key --verbose -v --no-daemon --no-color' ;;
-      daemon\ restart) candidates='--json --verbose -v --no-color' ;;
-      daemon\ run) candidates='--json --verbose -v --no-color' ;;
-      daemon\ status) candidates='--json --verbose -v --no-color' ;;
-      daemon\ stop) candidates='--json --verbose -v --no-color' ;;
-      doctor) candidates='--json --verbose -v --no-daemon --no-color' ;;
+      daemon\ restart) candidates='--account --json --timeout --verbose -v --no-color' ;;
+      daemon\ run) candidates='--account --json --timeout --verbose -v --no-color' ;;
+      daemon\ status) candidates='--account --json --timeout --verbose -v --no-color' ;;
+      daemon\ stop) candidates='--account --json --timeout --verbose -v --no-color' ;;
+      doctor) candidates='--account --json --timeout --verbose -v --no-daemon --no-color' ;;
       download) candidates='--account --json --timeout --verbose -v --no-daemon --no-color -O' ;;
       fetch) candidates='--account --json --timeout --verbose -v --no-daemon --no-color --limit --all --since' ;;
       folder\ add-chat) candidates='--account --json --allow-write --dry-run --timeout --idempotency-key --verbose -v --no-daemon --no-color' ;;

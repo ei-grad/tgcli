@@ -40,11 +40,19 @@ class ConnectionState {
         return id_;
     }
 
-    bool send(const proto::Frame& frame) {
+    bool send(const proto::Frame& frame, const std::function<void(bool)>& completed = {}) {
         std::string error;
         const std::lock_guard<std::mutex> lock(write_mutex_);
-        return proto::write_frame_until(fd_, frame,
-                                        std::chrono::steady_clock::now() + kWriteTimeout, error);
+        const bool visible = proto::write_frame_until(
+            fd_, frame, std::chrono::steady_clock::now() + kWriteTimeout, error);
+        if (completed) {
+            completed(visible);
+        }
+        return visible;
+    }
+
+    void synchronize_writer() {
+        const std::lock_guard<std::mutex> lock(write_mutex_);
     }
 
     void shutdown() const {
@@ -217,7 +225,8 @@ class ConnectionSink final : public ResponseSink {
     DeliveryOutcome emit_result(nlohmann::json data) override {
         bool visible = false;
         try {
-            visible = connection_->send(proto::Result{request_id_, std::move(data)});
+            visible = connection_->send(proto::Result{request_id_, std::move(data)},
+                                        [this](bool sent) { notify_terminal(sent); });
         } catch (...) {
             // See emit_item: terminal serialization failure is disconnect without retry.
             abort();
@@ -233,7 +242,8 @@ class ConnectionSink final : public ResponseSink {
         bool visible = false;
         try {
             visible = connection_->send(proto::RawResult{request_id_, std::string(canonical.view()),
-                                                         canonical.wipe_observer()});
+                                                         canonical.wipe_observer()},
+                                        [this](bool sent) { notify_terminal(sent); });
         } catch (...) {
             abort();
             return DeliveryOutcome::Disconnected;
@@ -248,8 +258,10 @@ class ConnectionSink final : public ResponseSink {
                                int exit_code) override {
         bool visible = false;
         try {
-            visible = connection_->send(proto::Error{
-                request_id_, std::move(code), std::move(message), std::move(details), exit_code});
+            visible =
+                connection_->send(proto::Error{request_id_, std::move(code), std::move(message),
+                                               std::move(details), exit_code},
+                                  [this](bool sent) { notify_terminal(sent); });
         } catch (...) {
             // See emit_item: terminal serialization failure is disconnect without retry.
             abort();
@@ -595,6 +607,7 @@ void Server::accept_loop() {
             serve_connection(connection);
         }).detach();
     }
+    request_stop();
 }
 
 bool Server::consume_control_request() {
@@ -633,6 +646,7 @@ void Server::serve_connection(const std::shared_ptr<ConnectionState>& connection
         });
     };
     const auto release_terminal_admission = [&] {
+        connection->synchronize_writer();
         if (active_session && active_terminal_visible &&
             active_terminal_visible->load(std::memory_order_acquire)) {
             retired_workers.push_back(std::move(*active_worker));

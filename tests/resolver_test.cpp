@@ -462,6 +462,46 @@ TEST_CASE("title resolution loads Main and Archive through explicit 404 EOF",
     CHECK(fake.count(tgcli::core::TdFunctionKind::LoadChats) == 3);
 }
 
+TEST_CASE("title resolution scans a warm dialog list beyond the first prefix",
+          "[resolver][dialogs][warm-cache][fake-boundary]") {
+    for (const auto scope : {tgcli::daemon::ResolverScope::ActiveDialogs,
+                             tgcli::daemon::ResolverScope::LocalMaterialized}) {
+        DYNAMIC_SECTION("scope " << static_cast<int>(scope)) {
+            FakeResolver fake;
+            auto pending = fake.dispatch("needle", {}, scope);
+            fake.respond_me();
+            std::vector<std::int64_t> ids;
+            for (std::int64_t id = 1; id <= 100; ++id) {
+                ids.push_back(-id);
+            }
+            fake.respond(tgcli::core::TdFunctionKind::GetChats,
+                         tgcli::core::TdChats{.chat_ids = ids});
+            if (scope == tgcli::daemon::ResolverScope::ActiveDialogs) {
+                fake.respond(tgcli::core::TdFunctionKind::LoadChats,
+                             tgcli::core::TdError{404, "All chats already loaded"});
+            }
+            ids.push_back(-101);
+            fake.respond(tgcli::core::TdFunctionKind::GetChats,
+                         tgcli::core::TdChats{.chat_ids = ids});
+            fake.respond(tgcli::core::TdFunctionKind::GetChats,
+                         tgcli::core::TdChats{.chat_ids = {}});
+            if (scope == tgcli::daemon::ResolverScope::ActiveDialogs) {
+                fake.respond(tgcli::core::TdFunctionKind::LoadChats,
+                             tgcli::core::TdError{404, "All chats already loaded"});
+            }
+            for (const auto id : ids) {
+                fake.respond(tgcli::core::TdFunctionKind::GetChat,
+                             basic_chat(id, id == -101 ? "needle" : "ordinary"));
+            }
+            const auto outcome = pending.get();
+            REQUIRE(outcome.result);
+            CHECK((*outcome.result)["chat"]["id"] == -101);
+            CHECK_THAT(*outcome.result,
+                       tgcli::test::matches_json_schema("resolve.result.schema.json"));
+        }
+    }
+}
+
 TEST_CASE("title ambiguity retains stable order and truncates after twenty",
           "[resolver][dialogs][error][fake-boundary]") {
     FakeResolver fake;

@@ -47,11 +47,20 @@
 namespace {
 
 // Last-resort reporter for main's catch blocks: must not itself throw, so it
-// formats without allocating. `message` is not JSON-escaped — callers pass
-// literals or exception messages, and this path only exists for bugs.
+// formats without allocating, including on allocation failure.
 void report_fatal(const char* message) noexcept {
-    std::fprintf(stderr, "{\"error\":{\"code\":\"INTERNAL\",\"message\":\"%s\",\"details\":{}}}\n",
-                 message);
+    std::fputs(R"({"error":{"code":"INTERNAL","message":")", stderr);
+    for (const auto* byte = reinterpret_cast<const unsigned char*>(message); *byte != 0; ++byte) {
+        if (*byte == '"' || *byte == '\\') {
+            std::fputc('\\', stderr);
+            std::fputc(*byte, stderr);
+        } else if (*byte < 0x20 || *byte >= 0x80) {
+            std::fprintf(stderr, "\\u%04x", static_cast<unsigned int>(*byte));
+        } else {
+            std::fputc(*byte, stderr);
+        }
+    }
+    std::fputs("\",\"details\":{}}}\n", stderr);
 }
 
 void report_invalid_test_dc() noexcept {
@@ -204,7 +213,7 @@ tgcli::proto::RequestContext make_request_context(bool json_output, bool yes, bo
                                                   tgcli::proto::WriteAuthority authority,
                                                   std::string frozen_cwd, bool capture_media_dir) {
     tgcli::proto::RequestContext context;
-    context.tty = ::isatty(STDIN_FILENO) != 0;
+    context.tty = ::isatty(STDIN_FILENO) != 0 && ::isatty(STDERR_FILENO) != 0;
     context.json = json_output;
     context.yes = yes;
     context.dry_run = dry_run;
@@ -2212,10 +2221,11 @@ int run(int argc, char** argv) {
     msg_delete_cmd->add_option("chat", messages.delete_chat)->required();
     msg_delete_cmd->add_option("id", messages.delete_ids)->required()->expected(1, 100);
     msg_delete_cmd->add_flag("--for-all", messages.delete_for_all, "delete for all participants");
-    CLI::App* msg_forward_cmd = msg_cmd->add_subcommand("forward", "forward messages");
+    CLI::App* msg_forward_cmd =
+        msg_cmd->add_subcommand("forward", "forward messages: <from> <id>... <to>");
     msg_forward_cmd
         ->add_option("arg", messages.forward_positionals,
-                     "source, ordered message ids, and destination")
+                     "<from> <id>... <to>: source, ordered message ids, and destination")
         ->required()
         ->expected(3, 102);
     msg_forward_cmd->add_flag("--drop-author", messages.forward_drop_author,
@@ -2363,6 +2373,15 @@ int run(int argc, char** argv) {
     expose_no_color = [&no_color, &expose_no_color](CLI::App& command) {
         for (auto* child : command.get_subcommands([](CLI::App*) { return true; })) {
             child->add_flag("--no-color", no_color, "disable colored output");
+            child->footer("Global options (subject to command support):\n"
+                          "  --account NAME    Select an account\n"
+                          "  --json            Emit machine-readable JSON\n"
+                          "  --allow-write     Grant write authority\n"
+                          "  --dry-run         Validate and print a mutation plan\n"
+                          "  --yes             Confirm destructive actions\n"
+                          "  --timeout SEC     Set the request deadline\n"
+                          "  --no-daemon       Run in-process\n"
+                          "  -v, --verbose     Show diagnostics on stderr");
             expose_no_color(*child);
         }
     };

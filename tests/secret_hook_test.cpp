@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <pthread.h>
 #include <string>
 #include <thread>
 #include <utility>
@@ -73,6 +74,22 @@ TEST_CASE("trusted hook validates canonical api id", "[hook]") {
     CHECK_FALSE(parse_api_id("01", value));
     CHECK_FALSE(parse_api_id("2147483648", value));
     CHECK_FALSE(parse_api_id(" 123", value));
+}
+
+TEST_CASE("trusted hooks unblock daemon signals before execution", "[hook][process]") {
+    sigset_t blocked;
+    sigset_t previous;
+    REQUIRE(sigemptyset(&blocked) == 0);
+    REQUIRE(sigaddset(&blocked, SIGTERM) == 0);
+    REQUIRE(sigaddset(&blocked, SIGINT) == 0);
+    REQUIRE(sigaddset(&blocked, SIGPIPE) == 0);
+    REQUIRE(::pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0);
+    const auto result = run({HookField::Password, "kill -TERM $$; printf survived", std::nullopt});
+    REQUIRE(::pthread_sigmask(SIG_SETMASK, &previous, nullptr) == 0);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error);
+    CHECK(result.error->reason == HookFailure::Signal);
+    CHECK(result.error->status == SIGTERM);
 }
 
 TEST_CASE("trusted hook rejects invalid stdout records", "[hook]") {

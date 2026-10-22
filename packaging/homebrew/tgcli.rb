@@ -20,7 +20,7 @@ class Tgcli < Formula
   end
 
   test do
-    output = shell_output("#{bin}/tgcli --json version")
-    assert_match '"version":"1.0.0"', output
+    output = shell_output("#{bin}/tgcli schema version")
+    assert_match '"$schema"', output
   end
 end

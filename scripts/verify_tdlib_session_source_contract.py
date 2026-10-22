@@ -7,6 +7,8 @@ import pathlib
 import subprocess
 import sys
 
+from tdlib_source_identity import verify_release_archive
+
 
 class VerificationError(RuntimeError):
     pass
@@ -209,14 +211,16 @@ def verify_checkout(source: pathlib.Path, fragments: dict[str, bytes]) -> None:
         source.is_dir() and not source.is_symlink(),
         "pinned TDLib checkout is missing or unsafe",
     )
-    require(
-        git_output(source, "rev-parse", "HEAD") == EXPECTED_COMPONENT["immutable_ref"],
-        "TDLib checkout is not at the accepted immutable ref",
-    )
-    require(
-        not git_output(source, "status", "--porcelain", "--untracked-files=no"),
-        "TDLib checkout has tracked changes",
-    )
+    if not verify_release_archive(source):
+        require(
+            git_output(source, "rev-parse", "HEAD")
+            == EXPECTED_COMPONENT["immutable_ref"],
+            "TDLib checkout is not at the accepted immutable ref",
+        )
+        require(
+            not git_output(source, "status", "--porcelain", "--untracked-files=no"),
+            "TDLib checkout has tracked changes",
+        )
     for assertion_id, fragment in fragments.items():
         expected = EXPECTED_ASSERTIONS[assertion_id]
         relative = pathlib.PurePosixPath(expected["path"])
@@ -262,7 +266,7 @@ def main() -> int:
         fragments = verify_assertions(contract)
         if arguments.tdlib_source is not None:
             verify_checkout(arguments.tdlib_source.resolve(), fragments)
-    except (OSError, VerificationError) as error:
+    except (OSError, ValueError, VerificationError) as error:
         print(
             f"TDLib session source contract verification failed: {error}",
             file=sys.stderr,

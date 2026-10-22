@@ -510,7 +510,11 @@ dispatch_logout(core::TdClient& client, const proto::AccountRemovePlan& plan,
 std::shared_ptr<const AuthStateSnapshot> wait_for_known_state(RemovalAuthTracker& tracker,
                                                               RequestSession& session) {
     auto current = tracker.wait_current(session.deadline());
-    while (current && current->data.state == AuthState::Unknown &&
+    while (current &&
+           (current->data.state == AuthState::Unknown ||
+            current->data.state == AuthState::LoggingOut ||
+            current->data.state == AuthState::Closing ||
+            current->data.state == AuthState::Closed) &&
            !deadline_expired(session.deadline()) && !session.cancellation_requested()) {
         auto changed = tracker.wait_after(*current, session.deadline());
         if (!changed) {
@@ -616,7 +620,9 @@ RemovalRemoteProof TdAccountRemovalRemote::prove_remote_logout(
     RequestSession& session, const RemovalCheckpoint& checkpoint) {
     RemovalAuthTracker tracker(client_, session);
     auto current = wait_for_known_state(tracker, session);
-    if (!current || current->data.state == AuthState::Unknown) {
+    if (!current || current->data.state == AuthState::Unknown ||
+        current->data.state == AuthState::LoggingOut || current->data.state == AuthState::Closing ||
+        current->data.state == AuthState::Closed) {
         return remote_error(account_, current,
                             session.cancellation_requested() ? "transport_lost" : "timeout");
     }
@@ -650,6 +656,15 @@ std::optional<RemovalOperationError> TdAccountRemovalRemote::quiesce(RequestSess
         return timeout_error(client_.auth_state());
     }
     return std::nullopt;
+}
+
+std::optional<std::pair<std::uint64_t, std::uint64_t>>
+TdAccountRemovalRemote::authorization_identity() const {
+    const auto state = client_.auth_state();
+    if (!state) {
+        return std::nullopt;
+    }
+    return std::pair{state->client_generation, state->auth_sequence};
 }
 
 } // namespace tgcli::daemon

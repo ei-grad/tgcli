@@ -156,13 +156,13 @@ class DownloadEventQueue final {
     std::reference_wrapper<core::TdClient> client_;
     std::shared_ptr<const core::AuthStateSnapshot> authorization_;
     std::int32_t file_id_ = 0;
-    std::uint64_t subscription_ = 0;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<StampedDownloadEvent> pending_;
     std::shared_ptr<const core::AuthStateSnapshot> authorization_lost_;
     bool malformed_ = false;
     Phase phase_ = Phase::Open;
+    std::uint64_t subscription_ = 0;
 };
 
 bool exact_fields(const json& value, const std::set<std::string>& expected) {

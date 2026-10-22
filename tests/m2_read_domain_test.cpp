@@ -26,7 +26,7 @@ TEST_CASE("M2 search cursor is canonical and scope-bound", "[m2-long-read][curso
     chat.next_offset_message_id = 0;
     CHECK_FALSE(daemon::decode_search_cursor(daemon::encode_search_cursor(chat)));
     chat.next_offset_message_id = 91;
-    CHECK_FALSE(daemon::decode_search_cursor(daemon::encode_search_cursor(chat)));
+    CHECK(daemon::decode_search_cursor(daemon::encode_search_cursor(chat)) == chat);
     chat.next_offset_message_id = 92;
     CHECK_FALSE(daemon::decode_search_cursor(daemon::encode_search_cursor(chat)));
     chat.next_offset_message_id = 90;

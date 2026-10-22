@@ -1312,7 +1312,7 @@ TEST_CASE("connection sink delivers one complete parseable item frame before its
     CHECK(std::get<proto::Result>(isolated).id == 44);
 }
 
-TEST_CASE("stream transport exceptions abort only their exact socket without a frame",
+TEST_CASE("stream mapper failures report internal and transport failures isolate sockets",
           "[server][stream][transport][exception]") {
     enum class FailureMode { Builder, ItemSerialization, TerminalSerialization };
     for (const auto mode : {FailureMode::Builder, FailureMode::ItemSerialization,
@@ -1401,9 +1401,22 @@ TEST_CASE("stream transport exceptions abort only their exact socket without a f
                 std::unique_lock lock(mutex);
                 REQUIRE(cv.wait_for(lock, 5s, [&] { return finished; }));
             }
-            check_eof(reader);
             CHECK(activation_succeeded);
-            CHECK(delivery == daemon::StreamDeliveryStatus::Disconnected);
+            if (mode == FailureMode::Builder) {
+                const auto terminal = std::get<proto::Error>(read_frame(reader));
+                CHECK(terminal.id == 45);
+                CHECK(terminal.code == "INTERNAL");
+                CHECK(terminal.details ==
+                      json{{"operation", "listen"}, {"reason", "internal_error"}});
+                CHECK(terminal.exit_code == kGeneric);
+                CHECK(delivery == daemon::StreamDeliveryStatus::TerminalComplete);
+                send_frame(fd, make_request({"version"}, 47));
+                const auto reused = std::get<proto::Result>(read_frame(reader));
+                CHECK(reused.id == 47);
+            } else {
+                check_eof(reader);
+                CHECK(delivery == daemon::StreamDeliveryStatus::Disconnected);
+            }
             CHECK(reclaimed);
             ::close(fd);
 
@@ -1662,7 +1675,7 @@ TEST_CASE("multiple sequential requests on one connection", "[server]") {
     read_frame(reader); // daemon hello
     send_frame(fd, proto::Hello{"9.9.9", proto::kProtocolVersion});
 
-    for (std::uint64_t id = 1; id <= 3; ++id) {
+    for (std::uint64_t id = 1; id <= 200; ++id) {
         send_frame(fd, make_request({"version"}, id));
         const auto response = read_frame(reader);
         const auto* result = std::get_if<proto::Result>(&response);

@@ -1,0 +1,4 @@
+account: main
+daemon:  not running
+socket:  /run/tgcli/main.sock (absent)
+config:  /config/tgcli/config.toml (missing)

@@ -442,8 +442,17 @@ open_config_directory(const std::string& config_path, uid_t expected_uid, bool c
     context.canonical_parent_path = separator == 0 ? "/" : directory_path->substr(0, separator);
     context.directory_name = directory_path->substr(separator + 1);
     missing = false;
-    const int parent_fd =
+    int parent_fd =
         ::open(context.canonical_parent_path.c_str(), nofollow_flags(O_RDONLY | O_DIRECTORY));
+    if (parent_fd < 0 && errno == ENOENT && create) {
+        std::string parent_error;
+        if (!paths::ensure_directory_parents(*directory_path, parent_error)) {
+            error = make_error(ConfigReason::IoError, std::move(parent_error));
+            return std::nullopt;
+        }
+        parent_fd =
+            ::open(context.canonical_parent_path.c_str(), nofollow_flags(O_RDONLY | O_DIRECTORY));
+    }
     if (parent_fd < 0 && errno == ENOENT && !create) {
         missing = true;
         return context;

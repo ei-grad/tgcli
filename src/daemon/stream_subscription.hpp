@@ -142,7 +142,7 @@ struct StreamActivationProbe {
 struct StreamDeliveryHooks {
     using Clock = std::chrono::steady_clock;
 
-    enum class ProbePoint : std::uint8_t { AfterScheduledTerminalClaim };
+    enum class ProbePoint : std::uint8_t { AfterScheduledTerminalClaim, AfterItemCompletion };
     using ProbeHook = void (*)(void*, ProbePoint) noexcept;
 
     std::function<Clock::time_point()> now;

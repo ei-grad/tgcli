@@ -137,35 +137,57 @@ std::optional<std::string> FrameReader::read_line_impl(const IoDeadline* deadlin
                                                        std::string& error) {
     error.clear();
     while (true) {
-        if (const auto pos = buffer_.find('\n'); pos != std::string::npos) {
-            if (pos > kMaxLineBytes) {
+        if (const auto pos = buffer_.find('\n', scanned_); pos != std::string::npos) {
+            if (pos - consumed_ > kMaxLineBytes) {
                 error = "frame exceeds " + std::to_string(kMaxLineBytes) + " bytes";
                 secure::wipe(buffer_, wipe_observer_, "frame_reader_error");
+                consumed_ = 0;
+                scanned_ = 0;
                 return std::nullopt;
             }
-            std::string line = buffer_.substr(0, pos);
-            std::string remainder = buffer_.substr(pos + 1);
-            secure::wipe(buffer_, wipe_observer_, "frame_reader_buffer");
-            buffer_ = std::move(remainder);
+            std::string line = buffer_.substr(consumed_, pos - consumed_);
+            secure::wipe(buffer_.data() + consumed_, pos + 1 - consumed_, wipe_observer_,
+                         "frame_reader_consumed");
+            consumed_ = pos + 1;
+            scanned_ = consumed_;
+            if (consumed_ == buffer_.size()) {
+                buffer_.clear();
+                consumed_ = 0;
+                scanned_ = 0;
+            }
             return line;
         }
+        scanned_ = buffer_.size();
         if (eof_) {
-            if (!buffer_.empty()) {
+            if (buffer_.size() > consumed_) {
                 error = "connection closed mid-frame";
                 secure::wipe(buffer_, wipe_observer_, "frame_reader_error");
+                consumed_ = 0;
+                scanned_ = 0;
             }
             return std::nullopt;
         }
-        if (buffer_.size() > kMaxLineBytes) {
+        if (buffer_.size() - consumed_ > kMaxLineBytes) {
             error = "frame exceeds " + std::to_string(kMaxLineBytes) + " bytes";
             secure::wipe(buffer_, wipe_observer_, "frame_reader_error");
+            consumed_ = 0;
+            scanned_ = 0;
             return std::nullopt;
+        }
+        if (consumed_ != 0) {
+            std::string remainder = buffer_.substr(consumed_);
+            secure::wipe(buffer_, wipe_observer_, "frame_reader_buffer");
+            secure::transfer(remainder, buffer_, wipe_observer_, "frame_reader_remainder");
+            scanned_ -= consumed_;
+            consumed_ = 0;
         }
         std::array<char, 65536> chunk{};
         std::size_t count = 0;
         const auto status = read_chunk(fd_, deadline, chunk, count, error);
         if (status == ReadChunkStatus::Failed) {
             secure::wipe(buffer_, wipe_observer_, "frame_reader_error");
+            consumed_ = 0;
+            scanned_ = 0;
             return std::nullopt;
         }
         if (status == ReadChunkStatus::Retry) {

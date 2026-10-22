@@ -108,6 +108,16 @@ std::optional<WriteKernelResult> post_hook_interruption(const WriteKernelRequest
     return std::nullopt;
 }
 
+WriteKernelResult pre_intent_exception(const WriteKernelRequest& request) {
+    if (auto interruption = post_hook_interruption(request, pre_intent_idempotency(request))) {
+        return std::move(*interruption);
+    }
+    return rejected(error_terminal(
+        "INTERNAL", "internal error",
+        {{"operation", operation_name(request.operation)}, {"reason", "internal_error"}},
+        kGeneric));
+}
+
 json audit_unavailable_terminal(std::string_view account, std::string_view path,
                                 AccountAuditDurabilityReason reason) {
     return error_terminal("AUDIT_UNAVAILABLE", "account audit log is unavailable",
@@ -244,7 +254,7 @@ WriteKernelResult confirm_replay(const WriteKernelRequest& request, const WriteK
         try {
             confirmation = hooks.confirm(*plan, true);
         } catch (...) {
-            return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+            return pre_intent_exception(request);
         }
         if (deadline_expired(request.deadline)) {
             return rejected(
@@ -417,7 +427,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
                 try {
                     looked_up.emplace(hooks.lookup_admit());
                 } catch (...) {
-                    return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                    return pre_intent_exception(request);
                 }
                 if (auto interruption =
                         post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -431,7 +441,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
                 try {
                     materialized.emplace(hooks.materialize(lookup));
                 } catch (...) {
-                    return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                    return pre_intent_exception(request);
                 }
                 if (auto interruption =
                         post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -460,7 +470,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 admitted.emplace(hooks.admit());
             } catch (...) {
-                return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -477,7 +487,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 planning.emplace(hooks.plan(admission));
             } catch (...) {
-                return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -520,7 +530,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 admitted.emplace(hooks.admit());
             } catch (...) {
-                return WriteKernelResult{WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -540,7 +550,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 looked_up.emplace(hooks.lookup_admit());
             } catch (...) {
-                return WriteKernelResult{WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -602,7 +612,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 materialized.emplace(hooks.materialize(*lookup_admission));
             } catch (...) {
-                return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -627,7 +637,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 planning.emplace(hooks.plan(*admission));
             } catch (...) {
-                return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -680,7 +690,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 confirmation = hooks.confirm(proposed_plan, false);
             } catch (...) {
-                return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -706,7 +716,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
                 verification.emplace(
                     hooks.verify_config_grant(request.config_snapshot, request.account, control));
             } catch (...) {
-                return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -725,7 +735,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             try {
                 failure = hooks.revalidate_principal();
             } catch (...) {
-                return {WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+                return pre_intent_exception(request);
             }
             if (auto interruption =
                     post_hook_interruption(request, pre_intent_idempotency(request))) {
@@ -774,6 +784,19 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
         }
         AccountAuditAppendReceipt receipt;
         AccountAuditFailure audit_failure;
+        const bool holds_released =
+            permit.release_absent_spool_holds(epoch, audit_failure, hooks.spool_hooks);
+        if (auto interruption = post_hook_interruption(request, pre_intent_idempotency(request))) {
+            return std::move(*interruption);
+        }
+        if (!holds_released) {
+            IdempotencyCoreGateResult failure;
+            failure.status = audit_failure.interruption
+                                 ? IdempotencyCoreGateStatus::Interrupted
+                                 : IdempotencyCoreGateStatus::AuditUnavailable;
+            failure.audit_failure = audit_failure;
+            return gate_failure(request, failure, *foundation_);
+        }
         intent_may_be_durable = true;
         if (!foundation_->audit().append_intent(*intent, std::move(permit), epoch, receipt,
                                                 audit_failure)) {
@@ -792,7 +815,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             }
             auto pending = make_idempotency_pending_entry(
                 {*request.idempotency_key_hash, admission->request_fingerprint, *operation,
-                 request.invocation_id, receipt.audit_generation, commit_sampled_now,
+                 request.invocation_id, receipt.audit_generation, request.sample_now(),
                  proposed_plan.value()},
                 request.account, foundation_->store().path());
             if (std::holds_alternative<IdempotencyFailure>(pending)) {
@@ -1039,7 +1062,8 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
             return audit_fatal();
         }
         const bool suppress_terminal = cancelled(request);
-        if (suppress_terminal && dispatch->mutation_state != AccountAuditMutationState::None) {
+        if (suppress_terminal && dispatch->mutation_state == AccountAuditMutationState::Possible &&
+            !dispatch->mutation_confirmed) {
             return {WriteKernelStatus::Rejected, std::nullopt, std::move(proposed_plan)};
         }
         if (dispatch->mutation_confirmed &&
@@ -1088,9 +1112,7 @@ WriteKernelResult WriteKernel::run(const WriteKernelRequest& request,
                                   : std::optional<json>{dispatch->terminal.value()},
                 std::move(proposed_plan)};
     } catch (...) {
-        return intent_may_be_durable
-                   ? audit_fatal()
-                   : WriteKernelResult{WriteKernelStatus::Rejected, std::nullopt, std::nullopt};
+        return intent_may_be_durable ? audit_fatal() : pre_intent_exception(request);
     }
 }
 

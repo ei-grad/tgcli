@@ -316,9 +316,14 @@ class detail::StreamWaitScannerRun {
                 return false;
             }
             if (const auto projection = worker_->activation_projection()) {
-                return projection->operation == StreamOperation::WaitFor &&
-                       projection->mode == StreamMode::Match && projection->chat_count == 1 &&
-                       projection->chat_ids[0] == options_->chat_id;
+                const bool matches = projection->operation == StreamOperation::WaitFor &&
+                                     projection->mode == StreamMode::Match &&
+                                     projection->chat_count == 1 &&
+                                     projection->chat_ids[0] == options_->chat_id;
+                if (!matches) {
+                    claim_internal(*worker_);
+                }
+                return matches;
             }
             const auto wake = schedule_.next(session_->deadline().expires_at);
             sleep(wake);

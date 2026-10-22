@@ -76,6 +76,7 @@ struct BootstrapAttempt {
     bool interactive = false;
     config::PromptedAppCredentials prompted_app;
     std::optional<std::string> prompted_database_key;
+    bool persist_prompted_app = true;
 };
 
 struct BootstrapResult {

@@ -221,11 +221,11 @@ class TdClient::Impl {
     }
 
     std::future<TdValue> send(TdSendDescriptor descriptor, TdValue request,
-                              TdQueryLifetime lifetime = {}, bool raw_path = false) {
+                              TdQueryLifetime lifetime = {}) {
         const auto function = request.function_data();
         if (function) {
             const auto kind = function->kind();
-            if (kind && raw_function_kind(*kind) && !raw_path) {
+            if (kind && raw_function_kind(*kind)) {
                 return failed_future(TdAuthorizationFailure::FunctionDenied);
             }
         }
@@ -1291,6 +1291,10 @@ class TdClient::Impl {
             }
         });
 
+        if (receive_failed_.load(std::memory_order_acquire)) {
+            finalize_shutdown();
+            return false;
+        }
         {
             std::unique_lock<std::mutex> lock(closed_mutex_);
             if (shutdown_generation_ != 0 &&
@@ -1299,13 +1303,13 @@ class TdClient::Impl {
             }
         }
         finalize_shutdown();
-        return true;
+        return !receive_failed_.load(std::memory_order_acquire);
     }
 
     void close() {
         if (!close_until(std::chrono::steady_clock::now() + kCloseTimeout)) {
-            std::fputs("warning: tdlib did not reach authorizationStateClosed within 30s; "
-                       "shutting down without the clean-close guarantee\n",
+            std::fputs("warning: tdlib did not confirm a clean close; "
+                       "waiting for runtime teardown\n",
                        stderr);
             finalize_shutdown();
         }
@@ -1630,6 +1634,35 @@ class TdClient::Impl {
     }
 
     void receive_loop() {
+        try {
+            receive_events();
+        } catch (...) {
+            // Runtime converters and application subscribers can throw arbitrary exceptions.
+            // An interrupted event cannot be replayed safely, so revoke this client instead.
+            receive_failed_.store(true, std::memory_order_release);
+            std::shared_ptr<Generation> generation;
+            {
+                const std::lock_guard lock(state_mutex_);
+                generation = current_;
+                shutting_down_ = true;
+            }
+            if (generation) {
+                close_generation_admission(generation);
+                generation->queries.fail_all("tdlib receive failed");
+                observe_authorization(generation, AuthStateData{AuthState::Unknown},
+                                      generation->last_receive_event_sequence);
+            }
+            auth_state_.store({});
+            acknowledge_ordered_event(next_receive_event_sequence_ - 1);
+            {
+                const std::lock_guard lock(closed_mutex_);
+                shutdown_closed_ = true;
+            }
+            closed_cv_.notify_all();
+        }
+    }
+
+    void receive_events() {
         while (!stop_.load(std::memory_order_acquire)) {
             auto event = runtime_->receive(kReceiveTimeout);
             if (!event.has_value()) {
@@ -1729,7 +1762,7 @@ class TdClient::Impl {
         }
         const bool closes_generation =
             event.authorization_state && event.authorization_state->state == AuthState::Closed;
-        if (closes_generation) {
+        if (closes_generation && event.query_id == 0) {
             close_generation_admission(generation);
         }
         std::uint64_t receive_event_sequence = 0;
@@ -1739,7 +1772,7 @@ class TdClient::Impl {
         }
         generation->last_receive_event_sequence = receive_event_sequence;
 
-        if (event.authorization_state) {
+        if (event.authorization_state && event.query_id == 0) {
             if (event.authorization_state->state == AuthState::LoggingOut ||
                 event.authorization_state->state == AuthState::Closing) {
                 note_expected_transition(generation);
@@ -1770,6 +1803,14 @@ class TdClient::Impl {
                 !generation->accepted_auth_update && !generation->initial_state_installed;
         }
         const bool installed_closed = install_response && closes_generation;
+        if (installed_closed) {
+            auth_locks.reset();
+            close_generation_admission(generation);
+            resolve_lifecycle_event(generation, TdClosedDecisionStatus::Closed);
+            auth_locks.emplace();
+            auth_locks->auth_commit = std::unique_lock<std::mutex>(generation->auth_commit_mutex);
+            auth_locks->outbound = std::unique_lock<std::mutex>(generation->outbound_mutex);
+        }
 
         std::optional<AuthPublication> auth_publication;
         {
@@ -2002,6 +2043,7 @@ class TdClient::Impl {
     UpdateBus<std::uint64_t> response_completions_;
     UpdateBus<std::shared_ptr<const AuthStateSnapshot>> auth_states_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> receive_failed_{false};
     std::mutex closed_mutex_;
     std::condition_variable closed_cv_;
     bool shutdown_closed_ = false;

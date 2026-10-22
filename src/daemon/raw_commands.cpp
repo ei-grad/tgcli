@@ -445,9 +445,25 @@ void RawCoordinator::execute(const proto::Request& request, RequestSession& sess
         }
     }
     const bool audited = tier != Tier::Read;
-    std::unique_lock<std::mutex> audit_lock;
+    std::unique_lock<std::timed_mutex> audit_lock;
     if (audited) {
-        audit_lock = std::unique_lock(audit_mutex_);
+        audit_lock = std::unique_lock(audit_mutex_, std::defer_lock);
+        while (!audit_lock.try_lock_for(std::chrono::milliseconds(2))) {
+            if (session.cancellation_requested()) {
+                return;
+            }
+            if (deadline_expired(session.deadline())) {
+                timeout(session, client_);
+                return;
+            }
+        }
+        if (session.cancellation_requested()) {
+            return;
+        }
+        if (deadline_expired(session.deadline())) {
+            timeout(session, client_);
+            return;
+        }
         const auto recovery = audit_.recover();
         if (recovery.status == raw::audit_v3::LogStatus::Contradiction ||
             recovery.status == raw::audit_v3::LogStatus::Unavailable) {
@@ -484,6 +500,13 @@ void RawCoordinator::execute(const proto::Request& request, RequestSession& sess
         session.error("AUDIT_UNAVAILABLE", "cannot create raw audit identity",
                       {{"account", account_}, {"path", audit_.path()}, {"reason", "open_failed"}},
                       kGeneric);
+        return;
+    }
+    if (session.cancellation_requested()) {
+        return;
+    }
+    if (deadline_expired(session.deadline())) {
+        timeout(session, client_);
         return;
     }
     if (audited &&

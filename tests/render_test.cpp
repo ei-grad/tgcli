@@ -24,40 +24,70 @@ std::string golden(std::string_view filename) {
     return contents.str();
 }
 
+std::string render_checked(std::string_view command, const json& value) {
+    static const json manifest = tgcli::test::load_schema_document("manifest.json");
+    const auto schema = manifest.at("commands").at(command).at("result").get<std::string>();
+    REQUIRE_THAT(value, tgcli::test::matches_json_schema(schema));
+    return tgcli::cli::render_human(std::string(command), value);
+}
+
 } // namespace
 
+TEST_CASE("doctor human renderer describes connected and local states",
+          "[doctor][render][golden]") {
+    const json reachable{{"account", "main"},
+                         {"daemon",
+                          {{"running", true},
+                           {"in_process", false},
+                           {"pid", 123},
+                           {"version", "1.0.0"},
+                           {"socket", "/run/tgcli/main.sock"}}},
+                         {"tdlib", {{"version", "1.8.65"}}},
+                         {"auth", {{"state", "ready"}}}};
+    CHECK(render_checked("doctor", reachable) == golden("doctor-running.txt"));
+    auto in_process = reachable;
+    in_process["daemon"]["running"] = false;
+    in_process["daemon"]["in_process"] = true;
+    in_process["daemon"].erase("socket");
+    CHECK(render_checked("doctor", in_process) == golden("doctor-in-process.txt"));
+    const json local{{"account", "main"},
+                     {"daemon", {{"running", false}, {"socket", "/run/tgcli/main.sock"}}},
+                     {"config", {{"path", "/config/tgcli/config.toml"}, {"exists", false}}}};
+    CHECK(render_checked("doctor", local) == golden("doctor-local.txt"));
+}
+
 TEST_CASE("account human renderers match reviewed goldens", "[account][render][golden]") {
-    CHECK(tgcli::cli::render_human("account add",
-                                   {{"account", "work"}, {"created", true}, {"default", false}}) ==
+    CHECK(render_checked("account add",
+                         {{"account", "work"}, {"created", true}, {"default", false}}) ==
           golden("account-add.txt"));
-    CHECK(tgcli::cli::render_human(
-              "account list", {{"items", json::array({json{{"name", "main"}, {"default", true}},
-                                                      json{{"name", "work"}, {"default", false}}})},
-                               {"next", nullptr}}) == golden("account-list.txt"));
-    CHECK(tgcli::cli::render_human("account list", {{"items", json::array()}, {"next", nullptr}}) ==
+    CHECK(render_checked("account list",
+                         {{"items", json::array({json{{"name", "main"}, {"default", true}},
+                                                 json{{"name", "work"}, {"default", false}}})},
+                          {"next", nullptr}}) == golden("account-list.txt"));
+    CHECK(render_checked("account list", {{"items", json::array()}, {"next", nullptr}}) ==
           golden("account-list-empty.txt"));
-    CHECK(tgcli::cli::render_human("account show", {{"account", "main"},
-                                                    {"default", true},
-                                                    {"allow_write", false},
-                                                    {"idle_exit", nullptr},
-                                                    {"credentials",
-                                                     {{"api_id", "value"},
-                                                      {"api_hash", "command"},
-                                                      {"db_key", "none"},
-                                                      {"password", "interactive"},
-                                                      {"bot_token", "command"}}},
-                                                    {"paths",
-                                                     {{"data", "/data/tgcli/accounts/main"},
-                                                      {"state", "/state/tgcli/accounts/main"},
-                                                      {"socket", "/run/tgcli/main.sock"}}}}) ==
+    CHECK(render_checked("account show", {{"account", "main"},
+                                          {"default", true},
+                                          {"allow_write", false},
+                                          {"idle_exit", nullptr},
+                                          {"credentials",
+                                           {{"api_id", "value"},
+                                            {"api_hash", "command"},
+                                            {"db_key", "none"},
+                                            {"password", "interactive"},
+                                            {"bot_token", "command"}}},
+                                          {"paths",
+                                           {{"data", "/data/tgcli/accounts/main"},
+                                            {"state", "/state/tgcli/accounts/main"},
+                                            {"socket", "/run/tgcli/main.sock"}}}}) ==
           golden("account-show.txt"));
-    CHECK(tgcli::cli::render_human("account use",
-                                   {{"default_account", "work"}, {"previous_default", "main"}}) ==
+    CHECK(render_checked("account use",
+                         {{"default_account", "work"}, {"previous_default", "main"}}) ==
           golden("account-use.txt"));
-    CHECK(tgcli::cli::render_human("account remove", {{"account", "work"},
-                                                      {"removed", true},
-                                                      {"remote_logout", "kept"},
-                                                      {"default_account", nullptr}}) ==
+    CHECK(render_checked("account remove", {{"account", "work"},
+                                            {"removed", true},
+                                            {"remote_logout", "kept"},
+                                            {"default_account", nullptr}}) ==
           golden("account-remove.txt"));
 }
 
@@ -69,81 +99,77 @@ TEST_CASE("login and me human renderers match reviewed goldens", "[auth][render]
                     {"phone_number", "12025550123"},
                     {"is_bot", false},
                     {"is_premium", true}};
-    CHECK(tgcli::cli::render_human("me", user) == golden("me.txt"));
-    CHECK(tgcli::cli::render_human(
-              "login", {{"account", "main"}, {"auth_state", "ready"}, {"user", user}}) ==
+    CHECK(render_checked("me", user) == golden("me.txt"));
+    CHECK(render_checked("login", {{"account", "main"}, {"auth_state", "ready"}, {"user", user}}) ==
           golden("login.txt"));
 }
 
 TEST_CASE("logout human renderers match reviewed goldens", "[logout][render][golden]") {
-    CHECK(tgcli::cli::render_human("logout", {{"account", "main"}, {"logged_out", true}}) ==
+    CHECK(render_checked("logout", {{"account", "main"}, {"logged_out", true}}) ==
           golden("logout.txt"));
-    CHECK(tgcli::cli::render_human("logout", {{"dry_run", true},
-                                              {"plan",
-                                               {{"operation", "logout"},
-                                                {"account", "main"},
-                                                {"remote_logout", true},
-                                                {"tdlib_request", "logOut"}}}}) ==
+    CHECK(render_checked("logout", {{"dry_run", true},
+                                    {"plan",
+                                     {{"operation", "logout"},
+                                      {"account", "main"},
+                                      {"remote_logout", true},
+                                      {"tdlib_request", "logOut"}}}}) ==
           golden("logout-dry-run.txt"));
 }
 
 TEST_CASE("version human output matches reviewed revision goldens", "[version][render][golden]") {
-    CHECK(tgcli::cli::render_human("version",
-                                   {{"version", "1.0.0"}, {"protocol", 3}, {"tdlib", "1.8.65"}}) ==
+    CHECK(render_checked("version", {{"version", "1.0.0"}, {"protocol", 3}, {"tdlib", "1.8.65"}}) ==
           golden("version.txt"));
-    CHECK(
-        tgcli::cli::render_human(
-            "version",
-            {{"version", "1.0.0"}, {"protocol", 3}, {"tdlib", "1.8.65"}, {"commit", "4d7ca6e"}}) ==
-        golden("version-commit.txt"));
-    CHECK(tgcli::cli::render_human("version", {{"version", "1.0.0"},
-                                               {"protocol", 3},
-                                               {"tdlib", "1.8.65"},
-                                               {"commit", "4d7ca6e-dirty"}}) ==
+    CHECK(render_checked("version", {{"version", "1.0.0"},
+                                     {"protocol", 3},
+                                     {"tdlib", "1.8.65"},
+                                     {"commit", "4d7ca6e"}}) == golden("version-commit.txt"));
+    CHECK(render_checked("version", {{"version", "1.0.0"},
+                                     {"protocol", 3},
+                                     {"tdlib", "1.8.65"},
+                                     {"commit", "4d7ca6e-dirty"}}) ==
           golden("version-commit-dirty.txt"));
 }
 
 TEST_CASE("daemon control human renderers match reviewed goldens",
           "[daemon-control][render][golden]") {
-    CHECK(tgcli::cli::render_human("daemon status", {{"account", "main"},
-                                                     {"running", true},
-                                                     {"pid", 123},
-                                                     {"version", "1.0.0"},
-                                                     {"protocol", 1},
-                                                     {"socket", "/run/tgcli/main.sock"}}) ==
+    CHECK(render_checked("daemon status", {{"account", "main"},
+                                           {"running", true},
+                                           {"pid", 123},
+                                           {"version", "1.0.0"},
+                                           {"protocol", 1},
+                                           {"socket", "/run/tgcli/main.sock"}}) ==
           golden("daemon-status-running.txt"));
-    CHECK(tgcli::cli::render_human(
+    CHECK(render_checked(
               "daemon status",
               {{"account", "main"}, {"running", false}, {"socket", "/run/tgcli/main.sock"}}) ==
           golden("daemon-status-absent.txt"));
-    CHECK(tgcli::cli::render_human("daemon stop", {{"stopping", true}}) ==
-          golden("daemon-stop.txt"));
-    CHECK(tgcli::cli::render_human("daemon restart", {{"account", "main"},
-                                                      {"restarted", true},
-                                                      {"pid", 124},
-                                                      {"version", "1.0.0"},
-                                                      {"protocol", 1},
-                                                      {"socket", "/run/tgcli/main.sock"}}) ==
+    CHECK(render_checked("daemon stop", {{"stopping", true}}) == golden("daemon-stop.txt"));
+    CHECK(render_checked("daemon restart", {{"account", "main"},
+                                            {"restarted", true},
+                                            {"pid", 124},
+                                            {"version", "1.0.0"},
+                                            {"protocol", 1},
+                                            {"socket", "/run/tgcli/main.sock"}}) ==
           golden("daemon-restart.txt"));
 }
 
 TEST_CASE("Saved Messages human renderers match reviewed goldens", "[saved][render][golden]") {
-    CHECK(tgcli::cli::render_human(
+    CHECK(render_checked(
               "saved tags",
               {{"items",
                 json::array({json{{"tag", "🧪"}, {"label", "experiments"}, {"count", 7}},
                              json{{"tag", "custom:123456789"}, {"label", ""}, {"count", 2}}})},
                {"next", nullptr}}) == golden("saved-tags.txt"));
-    CHECK(tgcli::cli::render_human("saved search",
-                                   {{"items", json::array({json{{"id", 200},
-                                                                {"chat_id", 42},
-                                                                {"date", "2026-07-02T12:00:00Z"},
-                                                                {"text", "experiment result"}},
-                                                           json{{"id", 199},
-                                                                {"chat_id", 42},
-                                                                {"date", "2026-07-02T11:59:00Z"},
-                                                                {"text", ""}}})},
-                                    {"next", "cursor-2"}}) == golden("saved-search.txt"));
+    CHECK(render_checked("saved search",
+                         {{"items", json::array({json{{"id", 200},
+                                                      {"chat_id", 42},
+                                                      {"date", "2026-07-02T12:00:00Z"},
+                                                      {"text", "experiment result"}},
+                                                 json{{"id", 199},
+                                                      {"chat_id", 42},
+                                                      {"date", "2026-07-02T11:59:00Z"},
+                                                      {"text", ""}}})},
+                          {"next", "cursor-2"}}) == golden("saved-search.txt"));
 }
 
 TEST_CASE("session list human renderer preserves every curated field as TSV",
@@ -188,21 +214,21 @@ TEST_CASE("session list human renderer preserves every curated field as TSV",
                       {"inactive_session_ttl_days", 30},
                       {"next", nullptr}};
     CHECK_THAT(result, tgcli::test::matches_json_schema("session-list.result.schema.json"));
-    const auto rendered = tgcli::cli::render_human("session list", result);
+    const auto rendered = render_checked("session list", result);
     CHECK(rendered == golden("session-list.txt"));
     CHECK(rendered.find(first["ip_address"].dump()) != std::string::npos);
     CHECK(rendered.find(first["location"].dump()) != std::string::npos);
 
     const json empty{{"items", json::array()}, {"inactive_session_ttl_days", 1}, {"next", nullptr}};
     CHECK_THAT(empty, tgcli::test::matches_json_schema("session-list.result.schema.json"));
-    CHECK(tgcli::cli::render_human("session list", empty) == golden("session-list-empty.txt"));
+    CHECK(render_checked("session list", empty) == golden("session-list-empty.txt"));
 }
 
 TEST_CASE("session terminate human renderers match real and dry-run goldens",
           "[session][render][golden]") {
     const json real{{"session_id", "-9223372036854775808"}, {"terminated", true}};
     CHECK_THAT(real, tgcli::test::matches_json_schema("session-terminate.result.schema.json"));
-    CHECK(tgcli::cli::render_human("session terminate", real) == golden("session-terminate.txt"));
+    CHECK(render_checked("session terminate", real) == golden("session-terminate.txt"));
 
     const json dry_run{{"dry_run", true},
                        {"plan",
@@ -222,36 +248,36 @@ TEST_CASE("session terminate human renderers match real and dry-run goldens",
                            {"system_version", "6.10\\custom"},
                            {"last_active_date", "2038-01-19T03:14:07Z"}}}}}};
     CHECK_THAT(dry_run, tgcli::test::matches_json_schema("session-terminate.result.schema.json"));
-    const auto rendered = tgcli::cli::render_human("session terminate", dry_run);
+    const auto rendered = render_checked("session terminate", dry_run);
     CHECK(rendered == golden("session-terminate-dry-run.txt"));
     CHECK(rendered.find("ip_address") == std::string::npos);
     CHECK(rendered.find("location") == std::string::npos);
 }
 
 TEST_CASE("chats human renderer matches its reviewed golden", "[chats][render][golden]") {
-    CHECK(tgcli::cli::render_human(
-              "chats", {{"items", json::array({json{{"id", -1001},
-                                                    {"title", "Project"},
-                                                    {"type", "supergroup"},
-                                                    {"is_bot", false},
-                                                    {"usernames", json::array({"project"})},
-                                                    {"is_archived", false},
-                                                    {"folder_ids", json::array({2})},
-                                                    {"is_marked_unread", false},
-                                                    {"unread_count", 3},
-                                                    {"unread_mention_count", 1},
-                                                    {"unread_reaction_count", 0},
-                                                    {"unread_poll_vote_count", 0},
-                                                    {"last_message",
-                                                     {{"id", 123},
-                                                      {"chat_id", -1001},
-                                                      {"date", "2026-08-05T10:00:00Z"},
-                                                      {"sender", {{"type", "user"}, {"id", 42}}},
-                                                      {"is_outgoing", false},
-                                                      {"topic", {{"kind", "forum"}, {"id", 7}}},
-                                                      {"type", "text"},
-                                                      {"text", "experiment result"}}}}})},
-                        {"next", "cursor-2"}}) == golden("chats.txt"));
+    CHECK(render_checked("chats",
+                         {{"items", json::array({json{{"id", -1001},
+                                                      {"title", "Project"},
+                                                      {"type", "supergroup"},
+                                                      {"is_bot", false},
+                                                      {"usernames", json::array({"project"})},
+                                                      {"is_archived", false},
+                                                      {"folder_ids", json::array({2})},
+                                                      {"is_marked_unread", false},
+                                                      {"unread_count", 3},
+                                                      {"unread_mention_count", 1},
+                                                      {"unread_reaction_count", 0},
+                                                      {"unread_poll_vote_count", 0},
+                                                      {"last_message",
+                                                       {{"id", 123},
+                                                        {"chat_id", -1001},
+                                                        {"date", "2026-08-05T10:00:00Z"},
+                                                        {"sender", {{"type", "user"}, {"id", 42}}},
+                                                        {"is_outgoing", false},
+                                                        {"topic", {{"kind", "forum"}, {"id", 7}}},
+                                                        {"type", "text"},
+                                                        {"text", "experiment result"}}}}})},
+                          {"next", "cursor-2"}}) == golden("chats.txt"));
 }
 
 TEST_CASE("unread human renderer preserves every field and explicit empty state",
@@ -276,24 +302,24 @@ TEST_CASE("unread human renderer preserves every field and explicit empty state"
                       {"unread_mention_count", 0},
                       {"unread_reaction_count", 2},
                       {"unread_poll_vote_count", 1}};
-    CHECK(tgcli::cli::render_human("unread", {{"items", json::array({first, second})},
-                                              {"next", nullptr}}) == golden("unread.txt"));
-    CHECK(tgcli::cli::render_human("unread", {{"items", json::array()}, {"next", nullptr}}) ==
+    CHECK(render_checked("unread", {{"items", json::array({first, second})}, {"next", nullptr}}) ==
+          golden("unread.txt"));
+    CHECK(render_checked("unread", {{"items", json::array()}, {"next", nullptr}}) ==
           golden("unread-empty.txt"));
 }
 
 TEST_CASE("resolve human renderer matches its reviewed golden", "[resolver][render][golden]") {
-    CHECK(tgcli::cli::render_human("resolve", {{"kind", "message"},
-                                               {"chat",
-                                                {{"id", -1001},
-                                                 {"title", "Project"},
-                                                 {"type", "supergroup"},
-                                                 {"is_bot", false},
-                                                 {"usernames", json::array({"project"})}}},
-                                               {"message_id", 123},
-                                               {"topic", {{"kind", "forum"}, {"id", 7}}},
-                                               {"link_type", "message"},
-                                               {"is_public", true}}) == golden("resolve.txt"));
+    CHECK(render_checked("resolve", {{"kind", "message"},
+                                     {"chat",
+                                      {{"id", -1001},
+                                       {"title", "Project"},
+                                       {"type", "supergroup"},
+                                       {"is_bot", false},
+                                       {"usernames", json::array({"project"})}}},
+                                     {"message_id", 123},
+                                     {"topic", {{"kind", "forum"}, {"id", 7}}},
+                                     {"link_type", "message"},
+                                     {"is_public", true}}) == golden("resolve.txt"));
 }
 
 TEST_CASE("message read human renderers match their reviewed exact TSV goldens",
@@ -306,12 +332,12 @@ TEST_CASE("message read human renderers match their reviewed exact TSV goldens",
                        {"topic", {{"kind", "forum"}, {"id", 7}}},
                        {"type", "text"},
                        {"text", "message or caption"}};
-    CHECK(tgcli::cli::render_human("msg get", {{"items", json::array({message})},
-                                               {"next", nullptr}}) == golden("msg-get.txt"));
-    CHECK(tgcli::cli::render_human("msg link", {{"chat_id", -1001},
-                                                {"message_id", 123},
-                                                {"link", "https://t.me/example/7"},
-                                                {"is_public", true}}) == golden("msg-link.txt"));
+    CHECK(render_checked("msg get", {{"items", json::array({message})}, {"next", nullptr}}) ==
+          golden("msg-get.txt"));
+    CHECK(render_checked("msg link", {{"chat_id", -1001},
+                                      {"message_id", 123},
+                                      {"link", "https://t.me/example/7"},
+                                      {"is_public", true}}) == golden("msg-link.txt"));
 }
 
 TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3][render][golden]") {
@@ -330,7 +356,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                            {"text", "hello"},
                            {"scheduled", false}};
     CHECK_THAT(send_result, tgcli::test::matches_json_schema("send.result.schema.json"));
-    CHECK(tgcli::cli::render_human("send", send_result) == golden("send.txt"));
+    CHECK(render_checked("send", send_result) == golden("send.txt"));
     const json send_plan{{"operation", "send"},
                          {"account", "main"},
                          {"tdlib_request", "sendMessage"},
@@ -345,7 +371,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                          {"observed_server_unix_time", 1785923900}};
     const json send_dry{{"dry_run", true}, {"plan", send_plan}};
     CHECK_THAT(send_dry, tgcli::test::matches_json_schema("send.result.schema.json"));
-    CHECK(tgcli::cli::render_human("send", send_dry) == golden("send-dry-run.txt"));
+    CHECK(render_checked("send", send_dry) == golden("send-dry-run.txt"));
 
     const json saved_chat{{"id", 42},
                           {"title", "Ada"},
@@ -362,7 +388,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                             {"text", "experiment result"},
                             {"scheduled", false}};
     CHECK_THAT(saved_result, tgcli::test::matches_json_schema("saved-attach.result.schema.json"));
-    CHECK(tgcli::cli::render_human("saved attach", saved_result) == golden("saved-attach.txt"));
+    CHECK(render_checked("saved attach", saved_result) == golden("saved-attach.txt"));
     auto invalid_saved = saved_result;
     invalid_saved["type"] = "text";
     CHECK_THAT(invalid_saved, !tgcli::test::matches_json_schema("saved-attach.result.schema.json"));
@@ -391,8 +417,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                             {"ctime_ns", 4}}}};
     const json saved_dry{{"dry_run", true}, {"plan", saved_plan}};
     CHECK_THAT(saved_dry, tgcli::test::matches_json_schema("saved-attach.result.schema.json"));
-    CHECK(tgcli::cli::render_human("saved attach", saved_dry) ==
-          golden("saved-attach-dry-run.txt"));
+    CHECK(render_checked("saved attach", saved_dry) == golden("saved-attach-dry-run.txt"));
     auto invalid_saved_dry = saved_dry;
     invalid_saved_dry["plan"]["file"]["sha256"] = std::string(64, 'a');
     CHECK_THAT(invalid_saved_dry,
@@ -403,7 +428,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                              {"for_all", true},
                              {"deleted", true}};
     CHECK_THAT(delete_result, tgcli::test::matches_json_schema("msg-delete.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg delete", delete_result) == golden("msg-delete.txt"));
+    CHECK(render_checked("msg delete", delete_result) == golden("msg-delete.txt"));
     const json delete_plan{{"operation", "msg_delete"},
                            {"account", "main"},
                            {"tdlib_request", "deleteMessages"},
@@ -413,7 +438,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                            {"effective_for_all", true}};
     const json delete_dry{{"dry_run", true}, {"plan", delete_plan}};
     CHECK_THAT(delete_dry, tgcli::test::matches_json_schema("msg-delete.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg delete", delete_dry) == golden("msg-delete-dry-run.txt"));
+    CHECK(render_checked("msg delete", delete_dry) == golden("msg-delete-dry-run.txt"));
 
     const json forward_result{
         {"from_chat_id", -1001},
@@ -430,7 +455,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                                                      {"text", "forwarded"},
                                                      {"scheduled", false}}}}})}};
     CHECK_THAT(forward_result, tgcli::test::matches_json_schema("msg-forward.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg forward", forward_result) == golden("msg-forward.txt"));
+    CHECK(render_checked("msg forward", forward_result) == golden("msg-forward.txt"));
     auto forward_to = chat;
     forward_to["id"] = -1002;
     forward_to["title"] = "Destination";
@@ -444,12 +469,11 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                             {"drop_author", true}};
     const json forward_dry{{"dry_run", true}, {"plan", forward_plan}};
     CHECK_THAT(forward_dry, tgcli::test::matches_json_schema("msg-forward.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg forward", forward_dry) ==
-          golden("msg-forward-dry-run.txt"));
+    CHECK(render_checked("msg forward", forward_dry) == golden("msg-forward-dry-run.txt"));
 
     const json& edit_result = send_result;
     CHECK_THAT(edit_result, tgcli::test::matches_json_schema("msg-edit.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg edit", edit_result) == golden("msg-edit.txt"));
+    CHECK(render_checked("msg edit", edit_result) == golden("msg-edit.txt"));
     const json edit_plan{{"operation", "msg_edit"},
                          {"account", "main"},
                          {"tdlib_request", "editMessageText"},
@@ -458,7 +482,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                          {"text", "hello"}};
     const json edit_dry{{"dry_run", true}, {"plan", edit_plan}};
     CHECK_THAT(edit_dry, tgcli::test::matches_json_schema("msg-edit.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg edit", edit_dry) == golden("msg-edit-dry-run.txt"));
+    CHECK(render_checked("msg edit", edit_dry) == golden("msg-edit-dry-run.txt"));
 
     const json react_result{{"chat_id", -1001},
                             {"message_id", 321},
@@ -466,7 +490,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                             {"removed", false},
                             {"big", true}};
     CHECK_THAT(react_result, tgcli::test::matches_json_schema("msg-react.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg react", react_result) == golden("msg-react.txt"));
+    CHECK(render_checked("msg react", react_result) == golden("msg-react.txt"));
     const json react_plan{{"operation", "msg_react"},
                           {"account", "main"},
                           {"tdlib_request", "addMessageReaction"},
@@ -477,7 +501,7 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                           {"big", true}};
     const json react_dry{{"dry_run", true}, {"plan", react_plan}};
     CHECK_THAT(react_dry, tgcli::test::matches_json_schema("msg-react.result.schema.json"));
-    CHECK(tgcli::cli::render_human("msg react", react_dry) == golden("msg-react-dry-run.txt"));
+    CHECK(render_checked("msg react", react_dry) == golden("msg-react-dry-run.txt"));
 
     for (const auto& [command, operation, tdlib_request, pinned, schema, result_golden,
                       dry_golden] :
@@ -489,15 +513,14 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
               "msg-unpin.txt", "msg-unpin-dry-run.txt"}}) {
         const json pin_result{{"chat_id", -1001}, {"message_id", 321}, {"pinned", pinned}};
         CHECK_THAT(pin_result, tgcli::test::matches_json_schema(std::string(schema)));
-        CHECK(tgcli::cli::render_human(std::string(command), pin_result) ==
+        CHECK(render_checked(std::string(command), pin_result) ==
               golden(std::string(result_golden)));
         const json pin_plan{
             {"operation", operation}, {"account", "main"}, {"tdlib_request", tdlib_request},
             {"chat", chat},           {"message_id", 321}, {"pinned", pinned}};
         const json pin_dry{{"dry_run", true}, {"plan", pin_plan}};
         CHECK_THAT(pin_dry, tgcli::test::matches_json_schema(std::string(schema)));
-        CHECK(tgcli::cli::render_human(std::string(command), pin_dry) ==
-              golden(std::string(dry_golden)));
+        CHECK(render_checked(std::string(command), pin_dry) == golden(std::string(dry_golden)));
     }
 
     const json mark_result{
@@ -508,8 +531,8 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                          {"chat", chat},
                          {"last_message_id", 321}};
     CHECK_THAT(mark_result, tgcli::test::matches_json_schema("chat-mark-read.result.schema.json"));
-    CHECK(tgcli::cli::render_human("chat mark-read", mark_result) == golden("chat-mark-read.txt"));
-    CHECK(tgcli::cli::render_human("chat mark-read", {{"dry_run", true}, {"plan", mark_plan}}) ==
+    CHECK(render_checked("chat mark-read", mark_result) == golden("chat-mark-read.txt"));
+    CHECK(render_checked("chat mark-read", {{"dry_run", true}, {"plan", mark_plan}}) ==
           golden("chat-mark-read-dry-run.txt"));
 
     for (const auto& [command, operation, muted, duration, schema, result_golden, dry_golden] :
@@ -527,9 +550,8 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                         {"muted", muted},
                         {"duration_seconds", duration}};
         CHECK_THAT(result, tgcli::test::matches_json_schema(std::string(schema)));
-        CHECK(tgcli::cli::render_human(std::string(command), result) ==
-              golden(std::string(result_golden)));
-        CHECK(tgcli::cli::render_human(std::string(command), {{"dry_run", true}, {"plan", plan}}) ==
+        CHECK(render_checked(std::string(command), result) == golden(std::string(result_golden)));
+        CHECK(render_checked(std::string(command), {{"dry_run", true}, {"plan", plan}}) ==
               golden(std::string(dry_golden)));
     }
 
@@ -548,9 +570,8 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                         {"chat_list", "archive"},
                         {"pinned", pinned}};
         CHECK_THAT(result, tgcli::test::matches_json_schema(std::string(schema)));
-        CHECK(tgcli::cli::render_human(std::string(command), result) ==
-              golden(std::string(result_golden)));
-        CHECK(tgcli::cli::render_human(std::string(command), {{"dry_run", true}, {"plan", plan}}) ==
+        CHECK(render_checked(std::string(command), result) == golden(std::string(result_golden)));
+        CHECK(render_checked(std::string(command), {{"dry_run", true}, {"plan", plan}}) ==
               golden(std::string(dry_golden)));
     }
 
@@ -568,9 +589,8 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                         {"chat", chat},
                         {"archived", archived}};
         CHECK_THAT(result, tgcli::test::matches_json_schema(std::string(schema)));
-        CHECK(tgcli::cli::render_human(std::string(command), result) ==
-              golden(std::string(result_golden)));
-        CHECK(tgcli::cli::render_human(std::string(command), {{"dry_run", true}, {"plan", plan}}) ==
+        CHECK(render_checked(std::string(command), result) == golden(std::string(result_golden)));
+        CHECK(render_checked(std::string(command), {{"dry_run", true}, {"plan", plan}}) ==
               golden(std::string(dry_golden)));
     }
 
@@ -579,8 +599,8 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
         {"operation", "chat_join"}, {"account", "main"}, {"tdlib_request", "joinChat"},
         {"source", "username"},     {"chat", chat},      {"invite_link_sha256", nullptr}};
     CHECK_THAT(join_result, tgcli::test::matches_json_schema("chat-join.result.schema.json"));
-    CHECK(tgcli::cli::render_human("chat join", join_result) == golden("chat-join.txt"));
-    CHECK(tgcli::cli::render_human("chat join", {{"dry_run", true}, {"plan", join_plan}}) ==
+    CHECK(render_checked("chat join", join_result) == golden("chat-join.txt"));
+    CHECK(render_checked("chat join", {{"dry_run", true}, {"plan", join_plan}}) ==
           golden("chat-join-dry-run.txt"));
 
     const json leave_result{{"chat_id", -1001}, {"left", true}};
@@ -589,8 +609,8 @@ TEST_CASE("public M3 write renderers preserve complete results and plans", "[m3]
                           {"tdlib_request", "leaveChat"},
                           {"chat", chat}};
     CHECK_THAT(leave_result, tgcli::test::matches_json_schema("chat-leave.result.schema.json"));
-    CHECK(tgcli::cli::render_human("chat leave", leave_result) == golden("chat-leave.txt"));
-    CHECK(tgcli::cli::render_human("chat leave", {{"dry_run", true}, {"plan", leave_plan}}) ==
+    CHECK(render_checked("chat leave", leave_result) == golden("chat-leave.txt"));
+    CHECK(render_checked("chat leave", {{"dry_run", true}, {"plan", leave_plan}}) ==
           golden("chat-leave-dry-run.txt"));
 }
 
@@ -606,7 +626,7 @@ TEST_CASE("read human renderer matches its reviewed exact TSV golden", "[read][r
     const json result{
         {"items", json::array({message})}, {"next", "cursor-2"}, {"boundary", "page"}};
     CHECK_THAT(result, tgcli::test::matches_json_schema("read.result.schema.json"));
-    CHECK(tgcli::cli::render_human("read", result) == golden("read.txt"));
+    CHECK(render_checked("read", result) == golden("read.txt"));
 }
 
 TEST_CASE("fetch human renderer preserves the strict result in its reviewed golden",
@@ -619,7 +639,7 @@ TEST_CASE("fetch human renderer preserves the strict result in its reviewed gold
                       {"stop_reason", "tdlib_idle"},
                       {"resume_from_message_id", 123}};
     CHECK_THAT(result, tgcli::test::matches_json_schema("fetch.result.schema.json"));
-    CHECK(tgcli::cli::render_human("fetch", result) == golden("fetch.txt"));
+    CHECK(render_checked("fetch", result) == golden("fetch.txt"));
 }
 
 TEST_CASE("wait-for human renderer preserves the matched MessageSummary",
@@ -633,5 +653,22 @@ TEST_CASE("wait-for human renderer preserves the matched MessageSummary",
                       {"type", "text"},
                       {"text", "hello\tworld"}};
     CHECK_THAT(result, tgcli::test::matches_json_schema("wait-for.result.schema.json"));
-    CHECK(tgcli::cli::render_human("wait-for", result) == golden("wait-for.txt"));
+    CHECK(render_checked("wait-for", result) == golden("wait-for.txt"));
+}
+
+TEST_CASE("profile human output escapes Telegram-controlled terminal bytes", "[render][security]") {
+    const json user{{"id", 42},
+                    {"first_name", "Ada\x1b[2J"},
+                    {"last_name", "Lovelace\rforged"},
+                    {"usernames", json::array({"helper\nforged"})},
+                    {"phone_number", "12025550123"},
+                    {"is_bot", false},
+                    {"is_premium", false}};
+    const auto rendered = render_checked("me", user);
+    CHECK(rendered.find('\x1b') == std::string::npos);
+    CHECK(rendered.find('\r') == std::string::npos);
+    CHECK(rendered.find("Ada\\u001b[2J") != std::string::npos);
+    CHECK(rendered.find("helper\\nforged") != std::string::npos);
+    CHECK(render_checked("login", {{"account", "main"}, {"auth_state", "ready"}, {"user", user}})
+              .find('\x1b') == std::string::npos);
 }

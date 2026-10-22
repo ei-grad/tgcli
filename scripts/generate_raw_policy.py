@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
+from tdlib_source_identity import verify_release_archive
+
 PINNED_TDLIB_SHA = "a17f87c4cff7b90b278d12b91ba0614383aaee82"
 PINNED_FUNCTION_COUNT = 1001
 ACCEPTED_POLICY_SHA256 = (
@@ -258,13 +260,15 @@ def verify_tdlib(tdlib_source: Path) -> tuple[Path, Path]:
     require(
         tdlib_source.is_dir() and not tdlib_source.is_symlink(), "unsafe TDLib source"
     )
-    require(
-        git_output(tdlib_source, "rev-parse", "HEAD") == PINNED_TDLIB_SHA,
-        "TDLib pin differs",
-    )
-    require(
-        not git_output(tdlib_source, "status", "--porcelain"), "TDLib source is dirty"
-    )
+    if not verify_release_archive(tdlib_source):
+        require(
+            git_output(tdlib_source, "rev-parse", "HEAD") == PINNED_TDLIB_SHA,
+            "TDLib pin differs",
+        )
+        require(
+            not git_output(tdlib_source, "status", "--porcelain"),
+            "TDLib source is dirty",
+        )
     scheme = tdlib_source / "td" / "generate" / "scheme" / "td_api.tl"
     header = tdlib_source / "td" / "generate" / "auto" / "td" / "telegram" / "td_api.h"
     require(scheme.is_file() and not scheme.is_symlink(), "unsafe td_api.tl")
