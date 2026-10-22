@@ -5109,6 +5109,7 @@ TEST_CASE("no-color is visible and byte-preserving at root and nested command sc
     const auto baseline = run_binary_captured({"version"}, env, "no-color-baseline");
     const auto before = run_binary_captured({"--no-color", "version"}, env, "no-color-before");
     const auto after = run_binary_captured({"version", "--no-color"}, env, "no-color-after");
+    stop_current_daemon(env);
     INFO("baseline stdout: " << baseline.out);
     INFO("baseline stderr: " << baseline.err);
     REQUIRE(baseline.exit_code == kOk);

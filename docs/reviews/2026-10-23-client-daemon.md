@@ -68,3 +68,14 @@ parents and preservation of a pre-existing 0755 shared ancestor.
 The build/docs owner requested one coordinated `main.cpp` help clarification for
 #173: `msg forward` now explicitly describes `<from> <id>... <to>`, while retaining
 the existing vector parser and ordering contract.
+
+Post-integration test cleanup: the no-color process test launches a real daemon
+through its first `version` invocation but previously removed its isolated XDG
+tree without stopping that daemon. It now calls the existing verified
+`stop_current_daemon` helper before checking the collected command results and
+before the isolated environment is destroyed. Production daemon behavior is
+unchanged. The focused case passed in Debug, ASan/UBSan and Clang TSan. Process
+cwd/executable/open-file inspection afterward found no worktree users. Five
+orphaned daemons from earlier full runs were verified against their deleted
+isolated XDG directories and terminated separately; the installed daemon was
+not stopped.
