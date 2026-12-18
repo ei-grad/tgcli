@@ -15,6 +15,7 @@
 #include <string_view>
 #include <sys/types.h>
 #include <utility>
+#include <vector>
 
 namespace tgcli::config {
 
@@ -46,6 +47,23 @@ struct ConfigError {
     std::string message;
 };
 
+struct AutoDownloadRule {
+    std::string name;
+    std::string archive_dir;
+    std::vector<std::int64_t> chat_ids;
+    std::vector<std::int64_t> exclude_chat_ids;
+    std::vector<std::string> chat_types;
+    std::vector<std::int32_t> folder_ids;
+    std::vector<std::string> media_types;
+    std::vector<std::string> extensions;
+    std::string direction = "any";
+    std::int64_t min_bytes = 0;
+    std::int64_t max_bytes = 0;
+    std::int64_t min_free_bytes = 1024LL * 1024 * 1024;
+
+    bool operator==(const AutoDownloadRule&) const = default;
+};
+
 struct AccountConfig {
     std::optional<std::int32_t> api_id;
     std::optional<std::string> api_hash;
@@ -56,6 +74,7 @@ struct AccountConfig {
     std::optional<std::string> bot_token_cmd;
     bool allow_write = false;
     std::optional<std::chrono::seconds> idle_exit;
+    std::vector<AutoDownloadRule> auto_download;
 };
 
 struct ConfigSnapshot {

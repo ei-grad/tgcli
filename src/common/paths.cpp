@@ -230,7 +230,8 @@ bool ensure_private_dir(const std::string& dir, uid_t uid, std::string& error) {
     return validate_private_dir(dir, uid, error);
 }
 
-bool ensure_directory_parents(const std::string& directory, std::string& error) {
+bool ensure_directory_parents(const std::string& directory, std::string& error,
+                              bool sync_existing) {
     if (directory.empty() || directory.front() != '/' ||
         directory.find('\0') != std::string::npos) {
         error = "directory must be an absolute path";
@@ -263,6 +264,14 @@ bool ensure_directory_parents(const std::string& directory, std::string& error) 
         }
         if (next < 0) {
             error = "cannot create directory parent: " + std::string(std::strerror(errno));
+            ::close(current);
+            return false;
+        }
+        // An earlier attempt may have created the directory but failed to
+        // synchronize its parent. Archive replay must retry that sync.
+        if (sync_existing && ::fsync(current) != 0) {
+            error = "cannot synchronize directory parent: " + std::string(std::strerror(errno));
+            ::close(next);
             ::close(current);
             return false;
         }

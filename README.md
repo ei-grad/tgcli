@@ -111,6 +111,44 @@ use `--dry-run` first to inspect its plan. Destructive operations additionally
 require confirmation. `tgcli <command> --help` shows command options;
 `tgcli schema --all <command>` prints its result/item/error contracts.
 
+## Automatic media archives
+
+Add rules to the account in `config.toml` to download matching new media into
+TDLib's cache and copy it to a persistent local archive. For example:
+
+```toml
+[[accounts.main.auto_download]]
+name = "receipts"
+chat_ids = [-1001234567890]
+folder_ids = [2]
+media_types = ["document", "photo"]
+extensions = ["pdf", "jpg", "png"]
+direction = "incoming"
+max_bytes = 20971520
+min_free_bytes = 5368709120
+archive_dir = "/path/to/telegram-archive"
+```
+
+Select chats by numeric IDs (`tgcli chats`), `chat_types` (`private`,
+`basic_group`, `supergroup`, `channel`), or Telegram `folder_ids` (`tgcli folder
+list`). A match on any of these selectors is sufficient; `exclude_chat_ids`
+excludes specific chats from a rule. The available media types are `animation`,
+`audio`, `document`, `photo`, `sticker`, `video`, `video_note` and `voice_note`.
+`max_bytes` is required; optional `min_bytes`, `extensions`, `direction`
+(`any`, `incoming`, `outgoing`) and `min_free_bytes` further constrain the rule.
+The default free-space reserve is 1 GiB. Unknown file sizes are skipped.
+
+The authenticated account daemon reloads the rules automatically. After a
+daemon restart, `tgcli login` restores the saved TDLib session. A new rule
+starts at its activation time and catches up on available missed messages when
+the daemon restarts. Rules are identified by their unique name. The archive
+uses `<archive_dir>/<user_id>/<chat_id>/<message_id>/<filename>`, and a second
+run reuses previously stored copies. Choose an absolute archive path outside
+all account data/state directories. The daemon creates missing directories.
+It logs periodic download statistics to stderr. Removing a rule stops future
+downloads; existing archive files are retained. Protected, self-destructing
+and unavailable media are skipped.
+
 ## Target v1 highlights
 
 - **No cache ceremony** — tdlib's local database serves reads instantly and

@@ -571,7 +571,7 @@ core::TdValue ScriptedTdRuntime::make_get_download_message(std::int64_t chat_id,
                              {{"chat_id", chat_id}, {"message_id", message_id}}});
 }
 
-core::TdValue ScriptedTdRuntime::make_download_file(std::int32_t file_id) {
+core::TdValue ScriptedTdRuntime::make_download_file(std::int32_t file_id, bool synchronous) {
     if (file_id <= 0) {
         throw std::invalid_argument("scripted download file id must be positive");
     }
@@ -582,7 +582,7 @@ core::TdValue ScriptedTdRuntime::make_download_file(std::int32_t file_id) {
                               {"priority", std::int64_t{16}},
                               {"offset", std::int64_t{0}},
                               {"limit", std::int64_t{0}},
-                              {"synchronous", false}}});
+                              {"synchronous", synchronous}}});
 }
 
 core::TdValue ScriptedTdRuntime::make_get_suggested_file_name(std::int32_t file_id,

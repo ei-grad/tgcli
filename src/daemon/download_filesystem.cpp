@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <limits>
@@ -296,6 +297,64 @@ bool cleanup_temp(int directory, const std::string& temporary,
 
 } // namespace
 
+ArchiveFileState inspect_download_archive(std::string_view directory, std::int64_t expected_size) {
+    const auto parent = open_parent(directory);
+    if (!parent || expected_size <= 0) {
+        return ArchiveFileState::Invalid;
+    }
+    const Descriptor dir(::openat(parent->descriptor.get(), parent->leaf.c_str(),
+                                  O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
+    struct stat status {};
+    if (!dir || ::fstat(dir.get(), &status) != 0 || status.st_uid != ::getuid() ||
+        (status.st_mode & 0777) != 0700) {
+        return ArchiveFileState::Invalid;
+    }
+    const auto duplicate = ::fcntl(dir.get(), F_DUPFD_CLOEXEC, 0);
+    if (duplicate < 0) {
+        return ArchiveFileState::Invalid;
+    }
+    auto* opened = ::fdopendir(duplicate);
+    if (!opened) {
+        ::close(duplicate);
+        return ArchiveFileState::Invalid;
+    }
+    const auto close_dir = [](DIR* value) { ::closedir(value); };
+    const std::unique_ptr<DIR, decltype(close_dir)> entries(opened, close_dir);
+    bool found = false;
+    for (;;) {
+        errno = 0;
+        const auto* entry = ::readdir(entries.get());
+        if (!entry) {
+            if (errno != 0) {
+                return ArchiveFileState::Invalid;
+            }
+            break;
+        }
+        const std::string_view name(entry->d_name);
+        if (name == "." || name == ".." ||
+            (name.starts_with(".tgcli-download.") && name.ends_with(".tmp"))) {
+            continue;
+        }
+        if (found || !safe_download_leaf(name)) {
+            return ArchiveFileState::Invalid;
+        }
+        const Descriptor file(
+            ::openat(dir.get(), entry->d_name, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+        struct stat existing {};
+        if (!file || ::fstat(file.get(), &existing) != 0 || !S_ISREG(existing.st_mode) ||
+            existing.st_uid != ::getuid() || (existing.st_mode & 0777) != 0600 ||
+            existing.st_nlink != 1 || existing.st_size != expected_size ||
+            ::fsync(file.get()) != 0) {
+            return ArchiveFileState::Invalid;
+        }
+        found = true;
+    }
+    if (!found) {
+        return ArchiveFileState::Missing;
+    }
+    return ::fsync(dir.get()) == 0 ? ArchiveFileState::Present : ArchiveFileState::Invalid;
+}
+
 DownloadDestinationOutcome
 prepare_download_destination(const std::optional<std::string>& output,
                              const std::optional<std::string>& media_directory,
@@ -341,7 +400,8 @@ DownloadDestinationOutcome apply_suggested_file_name(DownloadDestination destina
 DownloadPublishOutcome
 publish_download_file(const core::TdFile& completed_file, const DownloadDestination& destination,
                       const DownloadPublishControl& may_publish,
-                      const std::shared_ptr<const testing::DownloadFilesystemHooks>& hooks) {
+                      const std::shared_ptr<const testing::DownloadFilesystemHooks>& hooks,
+                      const DownloadPublishControl& may_copy) {
     const auto final_path =
         destination.leaf
             ? (std::filesystem::path(destination.directory) / *destination.leaf).string()
@@ -397,6 +457,11 @@ publish_download_file(const core::TdFile& completed_file, const DownloadDestinat
     auto remaining = static_cast<std::uint64_t>(source_before.st_size);
     bool source_has_extra_bytes = false;
     while (remaining > 0) {
+        if (may_copy && !may_copy()) {
+            return cleanup_temp(destination_parent->descriptor.get(), temporary, hooks)
+                       ? stopped(final_path)
+                       : error(DownloadFilesystemReason::CleanupFailed, final_path);
+        }
         const auto requested = std::min<std::uint64_t>(remaining, buffer.size());
         const auto count = ::read(source.get(), buffer.data(), static_cast<std::size_t>(requested));
         if (count == 0) {

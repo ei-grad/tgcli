@@ -64,7 +64,8 @@ deliberately avoids:
   tgcli keeps no message store of its own: TDLib owns and migrates the Telegram
   database. tgcli's own persistent state is limited to config.toml, append-only
   audit, the versioned idempotency store, removal tombstones, rotated logs, and
-  the private crash-recoverable outbound attachment spool from §4.5.12. The
+  the private crash-recoverable outbound attachment spool from §4.5.12,
+  plus the automatic-download checkpoints in §4.10.1.1. The
   spool contains temporary bytes for one audited send and is not a Telegram
   message cache.
 - **`listen` streamed to stdout without persisting, and there was no
@@ -7111,6 +7112,93 @@ after directory intent is captured. Human progress is exactly
 including the authoritative zero/final record. JSON keeps the normal
 `{"progress":...}` wrapper.
 
+##### 4.10.1.1 Automatic media download and archive
+
+Each configured account may define zero or more `[[accounts.<name>.auto_download]]`
+rules. The daemon activates valid rules when authenticated as a user and
+reloads them with the account configuration. A restarted daemon resumes once
+`tgcli login` has restored the saved TDLib session. The feature is opt-in and runs
+only in the persistent daemon. It uses Read-tier TDLib queries, including
+`downloadFile`, and performs local filesystem writes authorized by the rule.
+
+A rule has a unique `name` using the account-name grammar, an absolute
+canonical `archive_dir` with final archive paths outside all account data and
+state roots, and one or
+more of `chat_ids` (nonzero int53), `chat_types` (`private`, `basic_group`,
+`supergroup`, `channel`), `folder_ids` (positive signed-32-bit Telegram folder
+IDs). These selectors are combined with OR. `exclude_chat_ids` overrides all
+three selectors for that rule. Categories cover the main and archived chat
+lists; folders are resolved from the current Telegram folder membership.
+Secret chats are excluded. An empty selector set is invalid.
+
+`media_types` is a required nonempty array of `animation`, `audio`, `document`,
+`photo`, `sticker`, `video`, `video_note`, `voice_note`. Each album message is
+eligible individually. The same primary media selection as curated download
+applies. Paid, webpage, expired, self-destructing, pending/scheduled and
+content-protected messages are ineligible. `direction` is `any` (default),
+`incoming` or `outgoing`. Optional `extensions` contains lowercase
+alphanumeric suffixes without a leading dot, matched case-insensitively
+against the TDLib suggested basename. Empty extension arrays accept every
+suffix. An empty `exclude_chat_ids` array excludes nothing. Duplicate array
+entries, duplicate names, unknown fields and malformed rules invalidate the
+configuration. Each rule is evaluated independently.
+
+`max_bytes` is a required positive int53. `min_bytes` defaults to zero;
+`min_free_bytes` defaults to 1073741824 bytes. Both are nonnegative int53 and
+the minimum file size must not exceed the maximum. Only a strictly positive
+known TDLib file size is eligible; an estimated or unknown size does not
+authorize a download. The worker checks free space for both the cache and
+archive copy, including both allocations on a shared filesystem. It rechecks
+the final size and remaining archive space before copying. The free-space
+check is an admission threshold; other processes can consume space concurrently.
+
+The receive callback queues only message locators from new-message and
+send-success updates. A single background worker processes the bounded queue
+and downloads at most one file at a time, using synchronous `downloadFile`
+with the same priority, offset and range as curated download. An outstanding
+synchronous request retains its slot after a deadline or configuration change
+until TDLib returns a terminal response. Ordinary
+download retains its asynchronous progress contract. The worker resolves the
+current chat and media, and publishes mode-0600 copies under
+`<archive_dir>/<user_id>/<chat_id>/<message_id>/<suggested_basename>` using
+no-follow directory creation and the existing durable, exclusive publication
+protocol. The private message directory identifies an archived attachment;
+an existing single current-user 0600 regular file of the expected size satisfies
+replay after the file and directory are synchronized. Files
+are never overwritten and no automatic archive eviction is performed. Account
+removal stops the worker before quiescing TDLib, and archive roots outside
+the removed account roots survive it.
+
+`auto-download.json` in the private account state directory stores the
+authenticated user ID and per-rule activation/reconciliation times and pending
+chat boundaries (Telegram Unix seconds), atomically replaced and fsynced. A new rule
+starts at activation time. An existing name retains its checkpoint across
+configuration reload and restart; removing a rule drops its checkpoint once
+the configuration is observed. A different authenticated user starts new
+checkpoints. Invalid checkpoint files prevent downloads until corrected.
+
+On activation, daemon restart and every five minutes, the worker reconciles
+the current matching chats with live history from each rule's checkpoint,
+overlapping the preceding 120 seconds without crossing its activation time.
+It probes the preceding message by date and traverses advancing history pages
+to that anchor. If there is no preceding message, a nonadvancing page after
+history progress ends that scan. A failed read or publication retains the
+affected chat's previous boundary for retry while other chats advance. Delayed
+live events outside the overlap are checkpointed before processing; a failed
+checkpoint write retains the boundary in memory and pauses further work until
+it can be persisted. Retryable failures are retried after
+30 seconds; flood waits suspend background queries for at least the delay
+specified by TDLib. The receive queue is bounded at 4096 locators and the
+periodic scan also recovers overflow. Archive deduplication makes replay
+safe across interruption. The service logs periodic publication counts and
+reconciliation failures to daemon stderr, without message content or names.
+
+Reconciliation retrieves history Telegram still makes available. TDLib does
+not certify remote history completeness, and media deleted or made unavailable
+before download cannot be recovered. Rules use current folder membership,
+not historical membership. An account configured to exit when idle may
+pause downloads until its daemon is started again.
+
 #### 4.10.2 Canonical public registry and completions
 
 One deterministic checked-in registry specifies the selected-B final command
@@ -8432,7 +8520,8 @@ type-erased public boundary keeps generated types from leaking across layers.
   Its own persistent state is deliberately bounded to config.toml, append-only
   mixed-version `audit.log`, the separate hash-only raw audit-v3 recovery log
   `raw-audit-v3.jsonl`, the versioned idempotency store, removal tombstones, rotated logs, and
-  the private crash-recoverable outbound attachment spool. The spool is
+  the private crash-recoverable outbound attachment spool, and automatic-download
+  checkpoints (§4.10.1.1). The spool is
   temporary send staging governed by §4.5.12, not a message cache; TDLib's
   database remains the only Telegram cache.
   The
@@ -8476,7 +8565,7 @@ XDG layout, one subtree per account:
 ~/.config/tgcli/config.toml                    global + per-account config
 ~/.local/share/tgcli/accounts/<name>/tdlib/    tdlib database + files
 ~/.local/state/tgcli/accounts/<name>/          audit.log, idempotency.db,
-                                               spool/, tdlib.log
+                                               spool/, tdlib.log, auto-download.json
 ~/.local/state/tgcli/removals/                 removal audit + durable tombstones
 ~/.local/state/tgcli/removals/.<name>.lock     stable removal/daemon exclusion gate
 $XDG_RUNTIME_DIR/tgcli/<name>.ctl              bootstrap stop socket

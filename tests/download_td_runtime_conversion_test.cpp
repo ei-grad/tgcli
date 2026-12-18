@@ -53,6 +53,8 @@ TEST_CASE("download TD factories retain the exact pinned arguments",
     auto download = detail::make_production_download_file_for_test(7);
     CHECK(detail::production_function_matches_for_test(download, TdFunctionKind::DownloadFile));
     CHECK(detail::production_download_file_matches_for_test(download, 7));
+    auto automatic = detail::make_production_download_file_for_test(7, true);
+    CHECK(detail::production_download_file_matches_for_test(automatic, 7, true));
 
     auto suggested = detail::make_production_get_suggested_file_name_for_test(7, "/safe/output");
     CHECK(detail::production_function_matches_for_test(suggested,

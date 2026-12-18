@@ -7,6 +7,7 @@
 #include "core/td_client.hpp"
 #include "daemon/account_removal.hpp"
 #include "daemon/account_removal_remote.hpp"
+#include "daemon/auto_download.hpp"
 #include "daemon/chats_commands.hpp"
 #include "daemon/commands.hpp"
 #include "daemon/config_runtime.hpp"
@@ -260,6 +261,9 @@ int run_daemon(const std::string& account) {
         stream_service.observer_factory());
     const config::Store config_store(paths::config_file(environment), environment.uid);
     ConfigRuntime config_runtime(config_store.path(), {}, environment.uid);
+    AutoDownloadService auto_download(td, config_runtime, account,
+                                      paths::account_data_dir(account, environment),
+                                      account_paths.state_dir);
 
     const auto environment_value = [](const char* name) -> std::optional<std::string> {
         const char* value = std::getenv(name);
@@ -279,7 +283,8 @@ int run_daemon(const std::string& account) {
     RemovalJournal removal_journal(paths::removals_state_dir(environment), environment.uid);
     TdAccountRemovalRemote removal_remote(td, config_store, environment, account, kVersion,
                                           environment_value("TGCLI_API_ID"),
-                                          environment_value("TGCLI_API_HASH"));
+                                          environment_value("TGCLI_API_HASH"), secret_hook::run, {},
+                                          [&auto_download] { auto_download.stop(); });
     AccountRemovalCoordinator account_removal(config_store, removal_journal, environment, account,
                                               removal_remote, stop_server, {}, stop_server);
     SavedCoordinator saved(td, account);
@@ -367,6 +372,7 @@ int run_daemon(const std::string& account) {
     ::pthread_kill(signal_watcher.native_handle(), SIGPIPE);
     signal_watcher.join();
 
+    auto_download.stop();
     server.stop();
     td.close();
     ::close(removal_gate_fd);

@@ -83,10 +83,18 @@ struct DownloadFilesystemHooks {
 using DownloadPublishOutcome = std::variant<PublishedDownload, DownloadFilesystemError>;
 using DownloadPublishControl = std::function<bool()>;
 
+enum class ArchiveFileState { Missing, Present, Invalid };
+
+// Replay verifies a private per-message directory and synchronizes its existing
+// file and directory before treating publication as durable.
+[[nodiscard]] ArchiveFileState inspect_download_archive(std::string_view directory,
+                                                        std::int64_t expected_size);
+
 [[nodiscard]] DownloadPublishOutcome
 publish_download_file(const core::TdFile& completed_file, const DownloadDestination& destination,
                       const DownloadPublishControl& may_publish = {},
-                      const std::shared_ptr<const testing::DownloadFilesystemHooks>& hooks = {});
+                      const std::shared_ptr<const testing::DownloadFilesystemHooks>& hooks = {},
+                      const DownloadPublishControl& may_copy = {});
 
 [[nodiscard]] std::string_view download_filesystem_reason_name(DownloadFilesystemReason reason);
 

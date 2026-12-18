@@ -596,9 +596,9 @@ class TdClient::Impl {
 
     std::future<TdValue>
     download_file(const std::shared_ptr<const AuthStateSnapshot>& authorization,
-                  std::int32_t file_id) {
+                  std::int32_t file_id, bool synchronous) {
         return send_read(authorization, TdFunctionKind::DownloadFile,
-                         runtime_->make_download_file(file_id));
+                         runtime_->make_download_file(file_id, synchronous));
     }
 
     std::future<TdValue>
@@ -2492,8 +2492,8 @@ TdClient::get_download_message(const std::shared_ptr<const AuthStateSnapshot>& a
 
 std::future<TdValue>
 TdClient::download_file(const std::shared_ptr<const AuthStateSnapshot>& authorization,
-                        std::int32_t file_id) {
-    return impl_->download_file(authorization, file_id);
+                        std::int32_t file_id, bool synchronous) {
+    return impl_->download_file(authorization, file_id, synchronous);
 }
 
 std::future<TdValue>

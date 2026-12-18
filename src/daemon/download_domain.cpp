@@ -80,8 +80,9 @@ bool same_completed_source(const core::TdFile& left, const core::TdFile& right) 
 
 } // namespace
 
-DownloadMediaOutcome select_download_media(const core::TdDownloadMessage& message) {
-    if (message.media_album_id != 0) {
+DownloadMediaOutcome select_download_media(const core::TdDownloadMessage& message,
+                                           bool allow_album_item) {
+    if (message.media_album_id != 0 && !allow_album_item) {
         return DownloadMediaError::AlbumUnsupported;
     }
     switch (message.media_kind) {

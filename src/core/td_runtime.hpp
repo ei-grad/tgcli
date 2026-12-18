@@ -1079,6 +1079,7 @@ struct TdDownloadMessage {
     TdDownloadMediaKind media_kind = TdDownloadMediaKind::Unsupported;
     std::optional<TdFile> primary_file;
     std::vector<TdDownloadPhotoSize> photo_sizes;
+    bool archivable = true;
 
     bool operator==(const TdDownloadMessage&) const = default;
 };
@@ -2208,7 +2209,7 @@ class TdRuntime {
     virtual TdValue make_create_private_chat(std::int64_t user_id, bool force) = 0;
     virtual TdValue make_get_message(std::int64_t chat_id, std::int64_t message_id) = 0;
     virtual TdValue make_get_download_message(std::int64_t chat_id, std::int64_t message_id) = 0;
-    virtual TdValue make_download_file(std::int32_t file_id) = 0;
+    virtual TdValue make_download_file(std::int32_t file_id, bool synchronous) = 0;
     virtual TdValue make_get_suggested_file_name(std::int32_t file_id, std::string directory) = 0;
     virtual TdValue make_get_message_properties(std::int64_t chat_id, std::int64_t message_id) = 0;
     virtual TdValue make_get_message_available_reactions(std::int64_t chat_id,

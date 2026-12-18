@@ -73,7 +73,8 @@ authoritative implementation status and roadmap (work milestones top-down).
   hash-only raw recovery log `raw-audit-v3.jsonl`, the idempotency store,
   removal tombstones, the private crash-recoverable outbound attachment
   spool from DESIGN.md §4.5.12, config.toml (which `login` updates with app
-  credentials), and rotated logs. The spool is temporary send staging and
+  credentials), automatic-download checkpoints from DESIGN.md §4.10.1.1,
+  and rotated logs. The spool is temporary send staging and
   never becomes a second Telegram message cache.
 - Real M3/M4 operations use two deadline-aware outer account-mutex epochs: an
   initial reconciliation/lookup epoch and a revalidated commit epoch. A lookup

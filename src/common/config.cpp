@@ -10,7 +10,9 @@
 #include <charconv>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -22,6 +24,7 @@
 #include <sys/syscall.h>
 #endif
 #include <thread>
+#include <type_traits>
 #include <unistd.h>
 #include <utility>
 
@@ -263,6 +266,130 @@ std::optional<std::string> optional_hook(const toml::table& table, std::string_v
     return value;
 }
 
+template <typename T, typename Accept>
+bool rule_array(const toml::table& table, std::string_view key, std::vector<T>& result,
+                Accept accept) {
+    const auto node = table[key];
+    if (!node) {
+        return true;
+    }
+    const auto* array = node.as_array();
+    if (array == nullptr) {
+        return false;
+    }
+    for (const auto& entry : *array) {
+        if constexpr (std::is_integral_v<T>) {
+            if (!entry.is_integer()) {
+                return false;
+            }
+        }
+        const auto value = entry.value<T>();
+        if (!value || !accept(*value) || std::ranges::find(result, *value) != result.end()) {
+            return false;
+        }
+        result.push_back(*value);
+    }
+    return true;
+}
+
+bool parse_auto_download_rule(const toml::table& table, AutoDownloadRule& rule) {
+    constexpr std::int64_t int53_max = 9007199254740991LL;
+    const std::set<std::string_view> fields{
+        "name",       "archive_dir", "chat_ids",    "exclude_chat_ids",
+        "chat_types", "folder_ids",  "media_types", "extensions",
+        "direction",  "min_bytes",   "max_bytes",   "min_free_bytes"};
+    for (const auto& [key, value] : table) {
+        if (!fields.contains(key.str())) {
+            return false;
+        }
+    }
+    const auto name = table["name"].value<std::string>();
+    const auto directory = table["archive_dir"].value<std::string>();
+    const auto maximum = table["max_bytes"].value<std::int64_t>();
+    if (!name || !paths::valid_account_name(*name) || !directory || directory->empty() ||
+        directory->find('\0') != std::string::npos || directory->back() == '/' ||
+        !std::filesystem::path(*directory).is_absolute() ||
+        std::filesystem::path(*directory).lexically_normal().string() != *directory ||
+        !table["max_bytes"].is_integer() || !maximum || *maximum <= 0 || *maximum > int53_max) {
+        return false;
+    }
+    rule.name = *name;
+    rule.archive_dir = *directory;
+    rule.max_bytes = *maximum;
+    const auto read_bytes = [&](std::string_view key, std::int64_t& result) {
+        const auto node = table[key];
+        if (!node) {
+            return true;
+        }
+        const auto value = node.value<std::int64_t>();
+        if (!node.is_integer() || !value || *value < 0 || *value > int53_max) {
+            return false;
+        }
+        result = *value;
+        return true;
+    };
+    if (!read_bytes("min_bytes", rule.min_bytes) || rule.min_bytes > rule.max_bytes ||
+        !read_bytes("min_free_bytes", rule.min_free_bytes)) {
+        return false;
+    }
+    if (const auto node = table["direction"]; node) {
+        const auto value = node.value<std::string>();
+        if (!value || (*value != "any" && *value != "incoming" && *value != "outgoing")) {
+            return false;
+        }
+        rule.direction = *value;
+    }
+    const auto chat_id = [](std::int64_t id) {
+        return id != 0 && id >= -int53_max && id <= int53_max;
+    };
+    const auto chat_type = [](const std::string& value) {
+        return value == "private" || value == "basic_group" || value == "supergroup" ||
+               value == "channel";
+    };
+    const auto media_type = [](const std::string& value) {
+        return value == "animation" || value == "audio" || value == "document" ||
+               value == "photo" || value == "sticker" || value == "video" ||
+               value == "video_note" || value == "voice_note";
+    };
+    const auto extension = [](const std::string& value) {
+        return !value.empty() && value.size() <= 16 && std::ranges::all_of(value, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        });
+    };
+    return rule_array(table, "chat_ids", rule.chat_ids, chat_id) &&
+           rule_array(table, "exclude_chat_ids", rule.exclude_chat_ids, chat_id) &&
+           rule_array(table, "chat_types", rule.chat_types, chat_type) &&
+           rule_array(table, "folder_ids", rule.folder_ids,
+                      [](std::int32_t id) { return id > 0; }) &&
+           rule_array(table, "media_types", rule.media_types, media_type) &&
+           rule_array(table, "extensions", rule.extensions, extension) &&
+           (!rule.chat_ids.empty() || !rule.chat_types.empty() || !rule.folder_ids.empty()) &&
+           !rule.media_types.empty();
+}
+
+bool parse_auto_download(const toml::table& table, AccountConfig& account, ConfigError& error) {
+    const auto node = table["auto_download"];
+    if (!node) {
+        return true;
+    }
+    const auto* rules = node.as_array();
+    std::set<std::string> names;
+    if (rules != nullptr) {
+        for (const auto& entry : *rules) {
+            AutoDownloadRule rule;
+            if (!entry.is_table() || !parse_auto_download_rule(*entry.as_table(), rule) ||
+                !names.insert(rule.name).second) {
+                error = make_error(ConfigReason::TypeError, "invalid auto_download rule");
+                return false;
+            }
+            account.auto_download.push_back(std::move(rule));
+        }
+        return true;
+    }
+    error = make_error(ConfigReason::TypeError, "auto_download must be an array of tables");
+    return false;
+}
+
 // Account parsing is a closed sequence of independent schema checks; keeping
 // the field names beside their validation makes omissions visible in review.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
@@ -349,7 +476,7 @@ bool parse_account(std::string_view name, const toml::table& table, AccountConfi
         }
         account.idle_exit = std::chrono::seconds(*value);
     }
-    return true;
+    return parse_auto_download(table, account, error);
 }
 
 ParseResult parse_document(std::string bytes, std::string identity) {

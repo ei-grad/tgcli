@@ -607,12 +607,13 @@ TdAccountRemovalRemote::TdAccountRemovalRemote(
     std::string account, std::string application_version,
     std::optional<std::string> environment_api_id, std::optional<std::string> environment_api_hash,
     core::AuthBootstrap::HookRunner hook_runner,
-    std::shared_ptr<const testing::AccountRemovalRemoteHooks> hooks)
+    std::shared_ptr<const testing::AccountRemovalRemoteHooks> hooks,
+    std::function<void()> before_quiesce)
     : client_(client), store_(store), environment_(std::move(environment)),
       account_(std::move(account)), application_version_(std::move(application_version)),
       environment_api_id_(std::move(environment_api_id)),
       environment_api_hash_(std::move(environment_api_hash)), hook_runner_(std::move(hook_runner)),
-      hooks_(std::move(hooks)) {}
+      hooks_(std::move(hooks)), before_quiesce_(std::move(before_quiesce)) {}
 
 RemovalRemoteProof TdAccountRemovalRemote::prove_remote_logout(
     const proto::AccountRemovePlan& plan,
@@ -651,6 +652,9 @@ RemovalRemoteProof TdAccountRemovalRemote::prove_remote_logout(
 }
 
 std::optional<RemovalOperationError> TdAccountRemovalRemote::quiesce(RequestSession& session) {
+    if (before_quiesce_) {
+        before_quiesce_();
+    }
     const auto expires_at = session.deadline().expires_at;
     if (!expires_at || !client_.close_until(expires_at.value())) {
         return timeout_error(client_.auth_state());

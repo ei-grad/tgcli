@@ -241,6 +241,7 @@ add_library(tgcli_daemon STATIC
     src/daemon/account_removal.cpp
     src/daemon/account_removal_remote.cpp
     src/daemon/activity_tracker.cpp
+    src/daemon/auto_download.cpp
     src/daemon/config_runtime.cpp
     src/daemon/destructive_contract.cpp
     src/daemon/direct_rpc.cpp

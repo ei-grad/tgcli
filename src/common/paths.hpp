@@ -95,7 +95,8 @@ bool ensure_private_dir(const std::string& dir, uid_t uid, std::string& error);
 
 // Creates missing ancestors with mode 0700 through a no-follow directory walk.
 // Existing ancestors retain their permissions and need not be private.
-bool ensure_directory_parents(const std::string& directory, std::string& error);
+bool ensure_directory_parents(const std::string& directory, std::string& error,
+                              bool sync_existing = false);
 
 // Read-only counterpart for paths that must already exist.
 bool validate_private_dir(const std::string& dir, uid_t uid, std::string& error);

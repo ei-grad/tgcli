@@ -81,7 +81,7 @@ TdValue make_production_get_message_link_for_test(std::int64_t chat_id, std::int
 TdValue make_production_get_message_for_test(std::int64_t chat_id, std::int64_t message_id);
 TdValue make_production_get_download_message_for_test(std::int64_t chat_id,
                                                       std::int64_t message_id);
-TdValue make_production_download_file_for_test(std::int32_t file_id);
+TdValue make_production_download_file_for_test(std::int32_t file_id, bool synchronous = false);
 TdValue make_production_get_suggested_file_name_for_test(std::int32_t file_id,
                                                          const std::string& directory);
 TdValue make_production_get_message_properties_for_test(std::int64_t chat_id,
@@ -134,7 +134,8 @@ bool production_get_message_link_matches_for_test(const TdValue& function, std::
                                                   bool in_message_thread);
 bool production_get_message_matches_for_test(const TdValue& function, std::int64_t chat_id,
                                              std::int64_t message_id);
-bool production_download_file_matches_for_test(const TdValue& function, std::int32_t file_id);
+bool production_download_file_matches_for_test(const TdValue& function, std::int32_t file_id,
+                                               bool synchronous = false);
 bool production_get_suggested_file_name_matches_for_test(const TdValue& function,
                                                          std::int32_t file_id,
                                                          std::string_view directory);

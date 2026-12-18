@@ -34,6 +34,7 @@ add_executable(tgcli_unit_tests
     account_cli_test.cpp
     account_commands_test.cpp
     auth_bootstrap_test.cpp
+    auto_download_test.cpp
     chat_summary_test.cpp
     chats_td_runtime_conversion_test.cpp
     cancellation_test.cpp

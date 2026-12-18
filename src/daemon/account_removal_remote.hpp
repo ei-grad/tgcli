@@ -26,7 +26,8 @@ class TdAccountRemovalRemote final : public AccountRemovalRemote {
                            std::optional<std::string> environment_api_id = {},
                            std::optional<std::string> environment_api_hash = {},
                            core::AuthBootstrap::HookRunner hook_runner = secret_hook::run,
-                           std::shared_ptr<const testing::AccountRemovalRemoteHooks> hooks = {});
+                           std::shared_ptr<const testing::AccountRemovalRemoteHooks> hooks = {},
+                           std::function<void()> before_quiesce = {});
 
     [[nodiscard]] RemovalRemoteProof
     prove_remote_logout(const proto::AccountRemovePlan& plan,
@@ -47,6 +48,7 @@ class TdAccountRemovalRemote final : public AccountRemovalRemote {
     std::optional<std::string> environment_api_hash_;
     core::AuthBootstrap::HookRunner hook_runner_;
     std::shared_ptr<const testing::AccountRemovalRemoteHooks> hooks_;
+    std::function<void()> before_quiesce_;
 };
 
 } // namespace tgcli::daemon

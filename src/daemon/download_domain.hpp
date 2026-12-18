@@ -41,7 +41,8 @@ struct DownloadMediaSelection {
 
 using DownloadMediaOutcome = std::variant<DownloadMediaSelection, DownloadMediaError>;
 
-[[nodiscard]] DownloadMediaOutcome select_download_media(const core::TdDownloadMessage& message);
+[[nodiscard]] DownloadMediaOutcome select_download_media(const core::TdDownloadMessage& message,
+                                                         bool allow_album_item = false);
 [[nodiscard]] std::string_view download_media_type_name(DownloadMediaType type);
 [[nodiscard]] std::string_view download_media_error_reason(DownloadMediaError error);
 

@@ -1112,7 +1112,11 @@ TdDownloadMessage convert_download_message(const td_api::message& message) {
                                 .media_album_id = message.media_album_id_,
                                 .media_kind = TdDownloadMediaKind::Unsupported,
                                 .primary_file = std::nullopt,
-                                .photo_sizes = {}};
+                                .photo_sizes = {},
+                                .archivable = message.can_be_saved_ &&
+                                              message.sending_state_ == nullptr &&
+                                              message.scheduling_state_ == nullptr &&
+                                              message.self_destruct_type_ == nullptr};
     if (message.content_ == nullptr) {
         return converted;
     }
@@ -3849,18 +3853,19 @@ TdValue make_native_get_download_message(std::int64_t chat_id, std::int64_t mess
                                             {{"chat_id", chat_id}, {"message_id", message_id}}});
 }
 
-TdValue make_native_download_file(std::int32_t file_id) {
+TdValue make_native_download_file(std::int32_t file_id, bool synchronous = false) {
     if (file_id <= 0) {
         throw std::invalid_argument("downloadFile file id must be positive");
     }
-    NativeFunctionPtr native = td_api::make_object<td_api::downloadFile>(file_id, 16, 0, 0, false);
+    NativeFunctionPtr native =
+        td_api::make_object<td_api::downloadFile>(file_id, 16, 0, 0, synchronous);
     return TdValue::function(std::move(native),
                              TdFunctionData{TdFunctionKind::DownloadFile,
                                             {{"file_id", static_cast<std::int64_t>(file_id)},
                                              {"priority", std::int64_t{16}},
                                              {"offset", std::int64_t{0}},
                                              {"limit", std::int64_t{0}},
-                                             {"synchronous", false}}});
+                                             {"synchronous", synchronous}}});
 }
 
 TdValue make_native_get_suggested_file_name(std::int32_t file_id, const std::string& directory) {
@@ -5271,8 +5276,8 @@ class ProductionTdRuntime final : public TdRuntime {
         return make_native_get_download_message(chat_id, message_id);
     }
 
-    TdValue make_download_file(std::int32_t file_id) override {
-        return make_native_download_file(file_id);
+    TdValue make_download_file(std::int32_t file_id, bool synchronous) override {
+        return make_native_download_file(file_id, synchronous);
     }
 
     TdValue make_get_suggested_file_name(std::int32_t file_id, std::string directory) override {
@@ -5715,8 +5720,8 @@ TdValue make_production_get_download_message_for_test(std::int64_t chat_id,
     return make_native_get_download_message(chat_id, message_id);
 }
 
-TdValue make_production_download_file_for_test(std::int32_t file_id) {
-    return make_native_download_file(file_id);
+TdValue make_production_download_file_for_test(std::int32_t file_id, bool synchronous) {
+    return make_native_download_file(file_id, synchronous);
 }
 
 TdValue make_production_get_suggested_file_name_for_test(std::int32_t file_id,
@@ -5969,7 +5974,8 @@ bool production_get_message_matches_for_test(const TdValue& function, std::int64
     return request.chat_id_ == chat_id && request.message_id_ == message_id;
 }
 
-bool production_download_file_matches_for_test(const TdValue& function, std::int32_t file_id) {
+bool production_download_file_matches_for_test(const TdValue& function, std::int32_t file_id,
+                                               bool synchronous) {
     const auto* native = function.get_if<NativeFunctionPtr>();
     if (native == nullptr || *native == nullptr ||
         (*native)->get_id() != td_api::downloadFile::ID) {
@@ -5977,7 +5983,7 @@ bool production_download_file_matches_for_test(const TdValue& function, std::int
     }
     const auto& request = static_cast<const td_api::downloadFile&>(**native);
     return request.file_id_ == file_id && request.priority_ == 16 && request.offset_ == 0 &&
-           request.limit_ == 0 && !request.synchronous_;
+           request.limit_ == 0 && request.synchronous_ == synchronous;
 }
 
 bool production_get_suggested_file_name_matches_for_test(const TdValue& function,
