@@ -1,0 +1,171 @@
+[budgets]
+"CLAUDE.md" = 2000
+"REVIEW.md" = 3000
+"REVIEW_CYCLE.md" = 5000
+
+# Each section names its design and conformance readers.
+[sections]
+goals = ["D1", "S01"]
+drivers = ["D1", "S01"]
+ux = ["D1", "S01"]
+commands = ["D1", "S01"]
+selectors = ["D1", "S01"]
+raw = ["D2", "S02"]
+saved = ["D1", "S03"]
+reads = ["D1", "S03"]
+writes = ["D2", "S04"]
+streaming = ["D3", "S05"]
+sessions = ["D2", "S06"]
+schemas = ["D1", "S07"]
+curated = ["D2", "S08"]
+assets = ["D1", "S09"]
+output = ["D1", "S10"]
+results = ["D1", "S10"]
+cursors = ["D1", "S10"]
+safety = ["D2", "S11"]
+architecture = ["D3", "S11"]
+tdlib = ["D3", "S11"]
+config = ["D3", "S12"]
+daemon = ["D3", "S12"]
+accounts = ["D3", "S12"]
+ergonomics = ["D1", "S12"]
+build = ["D3", "S13"]
+roadmap = ["D3", "S13"]
+questions = ["D3", "S13"]
+
+[scope."01"]
+name = "CLI grammar, routing and process entry"
+stems = "main client control_stop routing surface_safety"
+tests = "cli"
+
+[scope."02"]
+name = "Presentation and prompts"
+stems = "prompt render exit_codes utf8"
+tests = "golden/*"
+
+[scope."03"]
+name = "Configuration and secret handling"
+stems = "config config_test_support config_runtime paths secret_hook secret_hook_test_support secure_wipe"
+
+[scope."04"]
+name = "Transport and process ownership"
+stems = "daemon_lock net_compat daemon_run server activity_tracker frame frame_io frame_budget operation"
+tests = "lock_order"
+
+[scope."05"]
+name = "Admission and request lifetime"
+stems = "commands context dispatch request_session request_observer cancellation deadline rate_limit shared_publication"
+tests = "cancellation_allocation"
+
+[scope."06"]
+name = "TDLib client and callbacks"
+stems = "td_client query_registry request_lifecycle update_bus td_log"
+tests = "td_logging stream_td_client support/td_client_test_access"
+
+[scope."07"]
+name = "Native adapter"
+stems = "td_runtime td_runtime_test_adapter td_direct m6_td"
+tests = "td_runtime_conversion *_td_runtime_conversion *_td_runtime support/scripted_td_runtime"
+
+[scope."08"]
+name = "Authentication and accounts"
+stems = "auth_bootstrap td_authorization login_commands logout_commands logout_audit account_commands"
+tests = "account_cli"
+
+[scope."09"]
+name = "Account removal"
+stems = "account_removal account_removal_remote removal_filesystem removal_journal removal_planner removal_recovery"
+
+[scope."10"]
+name = "Selectors and identity"
+stems = "chat_identity local_selector resolver ready_read invite_link invite_redaction"
+tests = "resolver_consumer user_resolver"
+
+[scope."11"]
+name = "Read paths"
+stems = "chat_summary chats_commands message_commands message_summary read_commands read_domain m2_read_commands m2_read_domain fetch_commands fetch_domain"
+tests = "message_recovery"
+
+[scope."12"]
+name = "Write admission and plans"
+stems = "destructive_contract destructive_plan write_contract write_domain write_operation write_kernel"
+tests = "m3_foundation"
+
+[scope."13"]
+name = "Write execution"
+stems = "write_commands direct_rpc single_send forward"
+
+[scope."14"]
+name = "Deduplication and recovery"
+stems = "canonical_json sha256 request_fingerprint idempotency_store idempotency_reconciliation"
+tests = "hash_canonical"
+
+[scope."15"]
+name = "Audit persistence"
+stems = "account_audit account_audit_limits"
+
+[scope."16"]
+name = "File transfer and Saved Messages"
+stems = "auto_download file_spool saved_commands download_commands download_domain download_filesystem"
+
+[scope."17"]
+name = "Stream delivery"
+stems = "stream_commands stream_coordinator stream_service stream_subscription stream_wait_scanner"
+tests = "stream_schema"
+
+[scope."18"]
+name = "Stream state and ingress"
+stems = "stream_ingress stream_limits stream_metadata stream_model stream_storage"
+tests = "stream_callback_safety support/stream_callback_safety_apple_interpose"
+paths = "tests/verify_stream_callback_safety_platform.cmake tests/test_tdlib_stream_source_contract.py scripts/verify_tdlib_stream_source_contract.py release/tdlib-stream-source-contract.json"
+
+[scope."19"]
+name = "Device sessions and curated reads"
+stems = "m6_commands m6_domain m6_model m6_topic_scan m6_capability"
+tests = "session_schema m6_foundation m6_schema m6_td_boundary"
+paths = "scripts/verify_tdlib_session_source_contract.py release/tdlib-session-source-contract.json"
+
+[scope."20"]
+name = "Curated mutations"
+stems = "m6_write_commands m6_write_policy m6_audit_contract"
+
+[scope."21"]
+name = "Raw requests and policy"
+stems = "raw_commands raw_contract raw_td_*"
+tests = "raw_native_contract"
+paths = "docs/raw/* scripts/generate_raw_policy.py tests/test_raw_policy.py"
+
+[scope."22"]
+name = "Raw audit"
+stems = "raw_audit_contract raw_audit_log"
+
+[scope."23"]
+name = "Schema discovery"
+stems = "schema_catalog schema_command"
+tests = "schema schema_cli schema_matcher m7_foundation_schema"
+paths = "docs/schemas/* scripts/generate_schema_assets.py tests/test_schema_asset_generator.py tests/test_m7_foundation_assets.py"
+
+[scope."24"]
+name = "Command assets"
+stems = "completion_assets completion_assets.generated"
+paths = "docs/commands/* docs/man/* docs/release/* completions/* cmake/command_assets.generated.cmake scripts/generate_command_assets.mjs tests/verify_command_assets.mjs tests/verify_completion_install.cmake tests/verify_release_command_assets.cmake"
+
+[scope."25"]
+name = "Build and CI"
+paths = ".clang-* .gitignore CMake* cmake/Atomic* cmake/Dependency* cmake/Re2* .github/workflows/ci.yml release/dependencies.* scripts/build-tdlib.sh scripts/tdlib_source_identity.py scripts/verify_dependency_lock.py scripts/verify_td_api_source_boundary.py tests/.clang-tidy tests/CMakeLists.txt tests/dependency_* tests/lsan_control.cpp tests/re2_* tests/tdlib.lsan.supp tests/test_ci_portability_contract.py tests/verify_lsan_control.cmake"
+
+[scope."26"]
+name = "Release and packaging"
+paths = ".github/workflows/release.yml cmake/*version* docs/packaging.md packaging/* release/licenses/* release/linux-* scripts/check-release-artifact.sh scripts/release/* tests/release_* tests/test_release_packaging.py tests/version_revision_test.cmake LICENSE THIRD_PARTY_NOTICES.md"
+
+[scope."27"]
+name = "TestDC"
+paths = ".github/workflows/test-dc.yml scripts/*test_dc*.py tests/test_test_dc_tools.py"
+
+[scope.Lead]
+name = "Lead"
+paths = "README.md CLAUDE.md REVIEW.md TODO.md docs/reviews/* REVIEW_CYCLE.md review/scopes.toml scripts/review_plan.py tests/test_review_plan.py"
+
+[scope.Design]
+name = "Design"
+paths = "DESIGN.md"

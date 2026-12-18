@@ -15,6 +15,8 @@ authoritative for implementation status and outstanding release evidence.
 
 ## 1. Goals and non-goals
 
+<a id="goals"></a>
+
 ### Goals
 
 - Full-featured control of the user's own account (and optionally bot
@@ -44,6 +46,8 @@ authoritative for implementation status and outstanding release evidence.
   are out of scope for v1; basic bot-token login is in scope.
 
 ## 2. Design drivers: lessons from existing Telegram CLIs
+
+<a id="drivers"></a>
 
 Existing Telegram CLIs — typically Python tools built on a client library
 with a bespoke local message cache — share a set of UX flaws this design
@@ -87,6 +91,8 @@ single static binary with ~instant startup.
 
 ## 3. UX principles
 
+<a id="ux"></a>
+
 - **Everyday verbs are flat, the long tail is grouped.** `tgcli read @chat`,
   `tgcli send @chat "hi"`, `tgcli search foo` — no noun prefix for the
   operations that account for 95% of invocations. Administrative and rare
@@ -107,6 +113,8 @@ single static binary with ~instant startup.
   answer; `--local` forces offline-only reads.
 
 ## 4. Command surface
+
+<a id="commands"></a>
 
 Global flags:
 
@@ -232,6 +240,8 @@ tgcli version
 ```
 
 ### 4.1 Selectors
+
+<a id="selectors"></a>
 
 For every command other than `read --local`, `<chat>` classification remains
 deterministic and ordered: a signed decimal is a tdlib chat id and is never
@@ -415,6 +425,8 @@ public t.me references, so nobody needs to know about the id-space
 difference.
 
 ### 4.2 `raw` escape hatch
+
+<a id="raw"></a>
 
 `raw` is active as one atomic parser, policy, audit-v3 recovery, handler and
 result/error catalog surface. `--full` did not activate with it: `--full`
@@ -630,6 +642,8 @@ internal query identifier.
 
 ### 4.3 Saved Messages namespace
 
+<a id="saved"></a>
+
 `saved` is an additive, user-account-only command namespace, not a `<chat>`
 selector. Its commands always operate on the selected account's own Saved
 Messages; account isolation follows §11. The normal authorization check runs
@@ -742,6 +756,8 @@ surfaces through the existing `GENERIC` exit 1 with tdlib error details rather
 than defining a new exit code.
 
 ### 4.4 M2 read contract
+
+<a id="reads"></a>
 
 All M2 result objects are curated strict objects; their schemas reject unknown
 properties. Chat and message ids are nonzero tdlib `int53` values and user ids
@@ -1758,6 +1774,8 @@ There is no TTY-specific alternate rendering in M2. Timeout preserves warmed
 TDLib state and uses §5.2's phase-dependent details; it never emits success.
 
 ### 4.5 M3 write and minimal M4 Saved attachment contract
+
+<a id="writes"></a>
 
 This subsection is the normative additive contract for M3 and the minimal M4
 `saved attach` slice. It preserves the canonical M0–M2 contracts except for
@@ -3594,6 +3612,8 @@ mutation.
 
 ### 4.6 M5 streaming contract
 
+<a id="streaming"></a>
+
 This section closes the M5 `listen` / `wait-for` contract only. It does not activate
 M6 or M7 syntax.
 
@@ -4690,6 +4710,8 @@ implemented and verified.
 
 ### 4.7 M6 regular-device session contract
 
+<a id="sessions"></a>
+
 This section is an additive session-only M6 contract. It preserves M0-M5 and
 the M3 safety/audit semantics except for the explicit closed-enum extensions
 and explicit absence of idempotency below. Every object defined here is strict:
@@ -5686,6 +5708,8 @@ side effect.
 
 ### 4.8 M7 schema discovery
 
+<a id="schemas"></a>
+
 `tgcli schema <command-token>... [--all]` is an unconditional client-local
 introspection command. It runs after CLI parsing and the global insecure-secret
 precheck but before write-authority folding, account/config/removal routing,
@@ -5808,6 +5832,8 @@ therefore uncataloged. This sole exception avoids recursive arbitrary-schema
 self-description and does not weaken strict schemas for ordinary command DTOs.
 
 ### 4.9 M6 curated long-tail contract
+
+<a id="curated"></a>
 
 This section freezes the remaining M6 surface. Together with the two commands
 in §4.7 it makes the curated M6 set exactly 32 commands. It is specification
@@ -6973,6 +6999,8 @@ checks themselves require no network.
 
 ### 4.10 M2/M4 surfaces and dormant M7 freeze foundations
 
+<a id="assets"></a>
+
 This section materializes byte-reviewable foundations before each command's
 atomic activation. Search, chat-info, chat-members and download are now active
 through their parser, handler, dispatcher and result/error mappings. Raw assets
@@ -7331,6 +7359,8 @@ existing M3 write error and `saved.error.schema.json` remains only tags/search.
 
 ## 5. Output contract
 
+<a id="output"></a>
+
 **No envelopes.** In `--json` mode a successful command prints the result
 object itself to stdout:
 
@@ -7385,6 +7415,8 @@ Failures print a single error object to **stderr** and set the exit code:
 | 7 | TIMEOUT | `--timeout` elapsed without the awaited outcome (`wait-for`, transfers, raw); `listen` reaching `--timeout`/`--count` is a planned expiry and exits 0 |
 
 ### 5.1 M1 curated results and errors
+
+<a id="results"></a>
 
 The following are the exact M1 success objects; later Draft 2020-12 schemas
 encode these shapes without adding td_api fields. A `UserSummary` is:
@@ -7594,6 +7626,8 @@ uses `TDLIB_ERROR` only for tdlib work, `LOCAL_CLEANUP_FAILED` for filesystem
 work, and the config/audit codes for those respective boundaries.
 
 ### 5.2 M2 cursors, errors, and schemas
+
+<a id="cursors"></a>
 
 The cursor continuation forms are exactly:
 
@@ -7900,6 +7934,8 @@ M2 fake-boundary contract coverage must include:
 
 ## 6. Safety model
 
+<a id="safety"></a>
+
 Every tdlib send is admitted by one daemon-side chokepoint (§7 `safety`).
 Command handlers statically declare `Read`, `AuthBootstrap`, `Write`, or
 `Destructive`; the user-authority tiers remain Read/Write/Destructive:
@@ -8177,6 +8213,8 @@ Supporting mechanisms:
 
 ## 7. Architecture
 
+<a id="architecture"></a>
+
 One binary, two roles: every invocation is a thin **client**; the tdlib
 client lives in a per-account **daemon** (auto-spawned, §10). The role is an
 argv detail (`tgcli daemon run` is the daemon entrypoint), all code ships in
@@ -8264,6 +8302,8 @@ keeps incremental builds tolerable without hand-mirroring td_api while the
 type-erased public boundary keeps generated types from leaking across layers.
 
 ## 8. tdlib integration details
+
+<a id="tdlib"></a>
 
 - **Bootstrap ordering and parameters**: after installing the process-global
   logging cap, a new client generation reserves query id 1 and its first send
@@ -8559,6 +8599,8 @@ type-erased public boundary keeps generated types from leaking across layers.
 
 ## 9. Configuration, paths, secrets
 
+<a id="config"></a>
+
 XDG layout, one subtree per account:
 
 ```
@@ -8773,6 +8815,8 @@ account dirs `0700`) and optionally on tdlib's at-rest encryption via
 valuable target than the app credentials.
 
 ## 10. Process model: per-account daemon
+
+<a id="daemon"></a>
 
 Hard tdlib constraint: **one tdlib database directory — one client process**.
 tgcli embraces it instead of working around it: the tdlib client lives in a
@@ -9104,6 +9148,8 @@ DB open per command), safe concurrent ordinary invocations, up to 32 simultaneou
 
 ## 11. Multi-account
 
+<a id="accounts"></a>
+
 `tgcli account add work && tgcli --account work login` — each account has an
 isolated config section, tdlib dir, state dir, and socket. `account use` sets
 `default_account`. Nothing is shared between accounts, including idempotency
@@ -9271,6 +9317,8 @@ traversing it.
 
 ## 12. Agent ergonomics checklist
 
+<a id="ergonomics"></a>
+
 What makes tgcli specifically LLM-agent-friendly:
 
 - Exit codes are the control flow — agents branch without parsing prose.
@@ -9311,6 +9359,8 @@ What makes tgcli specifically LLM-agent-friendly:
 - `tgcli doctor --json` is a one-call health/auth probe.
 
 ## 13. Build, dependencies, testing
+
+<a id="build"></a>
 
 - **Language/std**: C++20. **Build**: CMake ≥ 3.24 with presets.
 - **tdlib**: pinned source revision (tdlib tags rarely; pin a commit hash),
@@ -9452,6 +9502,8 @@ What makes tgcli specifically LLM-agent-friendly:
 
 ## 14. Roadmap
 
+<a id="roadmap"></a>
+
 Milestones. TODO.md is normative for per-milestone contents; this list is a
 summary:
 
@@ -9485,6 +9537,8 @@ summary:
   scheduled-message management, message translation.
 
 ## 15. Open questions
+
+<a id="questions"></a>
 
 - ~~License (MIT vs Apache-2.0)~~ — resolved: MIT (see LICENSE). BSL-1.0 is
   permissive and copyleft-free, so linking tdlib is compatible.

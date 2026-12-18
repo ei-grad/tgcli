@@ -71,6 +71,14 @@ jobs:
                   file=output,
               )
           PY
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Check review coverage and instruction budgets
+        run: |
+          uv run scripts/review_plan.py --check
+          uv run --no-project --with pytest -m pytest -q tests/test_review_plan.py
 
   # Builds the tdlib prefix once per OS and saves it to the actions cache so
   # a cold cache doesn't make every test/lint job build tdlib from source.
